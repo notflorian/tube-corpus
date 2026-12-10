@@ -175,15 +175,19 @@ states durably in IndexedDB using stable keys and versioned schemas.
 The export layer consumes normalized, persisted data; it must not access
 YouTube or authentication state.
 
-- Produce one consolidated UTF-8 Markdown document per channel by default.
-- Order videos by publication date, with video ID as a deterministic tie-breaker.
-- For each video include channel name, title, publication date, canonical
-  URL, complete description, and timestamped transcript.
-- Use readable HH:MM:SS timestamps and clickable links to the corresponding
-  video position. Preserve full cue precision in storage before rendering.
-- Include the transcript language and source or track kind where known.
-- Preserve content and line breaks, safely escape Markdown syntax and
-  neutralize active HTML. Use stable, filesystem-safe filenames.
+- Follow the [canonical Markdown specification](docs/transcript-markdown-format.md)
+  for file paths, UTF-8 encoding, YAML metadata, document structure, text
+  normalization, and content hashing.
+- Produce one canonical document per video and selected transcript track.
+  Treat channel archives and consolidated bundles as separate, noncanonical
+  outputs. Order videos within bundles by publication date, with video ID as a
+  deterministic tie-breaker.
+- Start each transcript line with a parenthesized `M:SS` or `H:MM:SS`
+  timestamp. Append one literal backslash to each cue line except the last
+  for a Markdown hard break. Keep timestamp links out of canonical transcript
+  lines and preserve full cue precision in storage.
+- Preserve source text according to the specification, safely escape Markdown
+  syntax, and neutralize active HTML.
 - Identify partial exports and include a report of skipped, pending, or failed
   videos. Never silently omit or truncate a transcript.
 - For large exports, support explicit volume splitting or streaming rather
@@ -243,8 +247,10 @@ Cover at least:
 - Navigation races, rate limits, authentication loss, and bounded retries.
 - Browser or service-worker restart, duplicate job launches, transaction
   failure, and incremental updates.
-- Deterministic Markdown output, timestamp links, full descriptions and
-  cues, large exports, and explicit partial-export reports.
+- Deterministic per-video and track Markdown output, canonical metadata and
+  hashes, parenthesized timestamps, literal hard breaks, full descriptions and
+  cues, large exports, and explicit partial-export reports. Verify that
+  canonical transcript lines contain no timestamp links.
 
 Once scripts are defined in `package.json`, run the relevant local gate
 (typically lint, typecheck, tests, build, and browser-level tests). Use the
