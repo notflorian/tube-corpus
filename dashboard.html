@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Tube Corpus</title>
+  </head>
+  <body>
+    <main>
+      <h1>Tube Corpus</h1>
+      <p>Report your YouTube session status after checking the account in Chrome. This is a manual confirmation.</p>
+      <label for="session">Session status</label>
+      <select id="session">
+        <option value="unverified" selected>Unverified session</option>
+        <option value="user-confirmed">User-confirmed session</option>
+        <option value="sign-in-required">Sign-in required</option>
+        <option value="restricted">Restricted access</option>
+      </select>
+      <p><button id="run-proof" type="button">Run synthetic transcript check</button></p>
+      <pre id="result" role="status" style="white-space: pre-wrap"></pre>
+
+      <template id="synthetic-panel">
+        <section data-video-id="EXAMPLE0001" lang="fr">
+          <p data-start-ms="1250" data-end-ms="3200">Une transcription de démonstration.</p>
+          <p data-start-ms="3500">Fin de la démonstration.</p>
+        </section>
+      </template>
+    </main>
+    <script type="module" src="/src/dashboard/dashboard.ts"></script>
+  </body>
+</html>
