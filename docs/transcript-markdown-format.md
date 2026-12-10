@@ -11,7 +11,7 @@ This specification defines a deterministic, human-readable, machine-parseable so
 The canonical unit is one Markdown file per video and selected transcript track.
 
 ```text
-youtube/<channel-id>/<year>/<YYYY-MM-DD>_<video-id>.md
+youtube/<channel-id>/<YYYY-MM-DD>_<video-id>.md
 ```
 
 Use `unknown` for the year and date when publication date is unavailable. Use the stable video ID, not the title, as identity. If multiple tracks are explicitly exported, use a stable track-specific suffix and separate track identity to avoid overwriting. Channel-level bundles may be provided separately; they are not canonical single-video documents.
