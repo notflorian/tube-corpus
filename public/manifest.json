@@ -1,0 +1,19 @@
+{
+  "manifest_version": 3,
+  "name": "Tube Corpus",
+  "description": "Local transcript acquisition proof using synthetic fixtures.",
+  "version": "0.1.0",
+  "action": {
+    "default_title": "Open Tube Corpus"
+  },
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://www.youtube.com/watch?*"],
+      "js": ["content.js"]
+    }
+  ]
+}
