@@ -36,6 +36,15 @@ describe('synthetic transcript acquisition', () => {
     });
   });
 
+  it('rejects a panel whose cue array has no entries', () => {
+    const cues = [...panel.cues];
+    delete cues[0];
+    delete cues[1];
+
+    expect(acquireSyntheticTranscript('user-confirmed', videoId, () => ({ ...panel, cues })))
+      .toEqual({ status: 'invalid-transcript' });
+  });
+
   it.each([
     { ...panel, cues: [] },
     { ...panel, cues: [{ ...panel.cues[0], text: '   ' }] },

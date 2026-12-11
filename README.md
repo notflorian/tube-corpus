@@ -12,3 +12,5 @@ synthetic transcript proof.
 - [YouTube transcript Markdown format](docs/transcript-markdown-format.md)
   defines the canonical per-video export format, metadata, timestamps, and
   validation rules.
+- [Source records and durable storage](docs/storage.md) describes the domain
+  records, IndexedDB schema, transactional guarantees, and lease contract.
