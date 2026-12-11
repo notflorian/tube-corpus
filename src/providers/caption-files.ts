@@ -72,9 +72,11 @@ function cueText(lines: string[], format: TimedFormat, startMs: number, endMs: n
   const hasUnexpectedTiming = format === 'vtt'
     ? text.includes('-->')
     : lines.some((line, index) => {
-      if (/^[ \t]*\d+:\d+:\d+(?:[,.]\d+)?[ \t]*-->[ \t]*\d+:\d+:\d+(?:[,.]\d+)?[ \t]*$/.test(line)) return true;
+      // A line made only of two timestamp-like values is a boundary, whatever their field count or separators.
+      if (/^[ \t]*\d+(?:[:.,]\d+)+[ \t]*-->[ \t]*\d+(?:[:.,]\d+)+[ \t]*$/.test(line)) return true;
       if (/^[ \t]*\d+:[^\s:]+:\S+[ \t]+-->/.test(line)) return true;
-      return /^\d+$/.test(lines[index - 1]?.trim() ?? '') && line.includes('-->');
+      // After an index line, an arrow following a leading timestamp-like token is a malformed timing line.
+      return /^\d+$/.test(lines[index - 1]?.trim() ?? '') && /^[ \t]*\d\S*?[ \t]*-->/.test(line);
     });
   check(text.trim() && !hasUnexpectedTiming, 'cue', 'must have an unambiguous text block');
   if (format === 'vtt') return webVttCueText(text, startMs, endMs);

@@ -184,6 +184,28 @@ describe('official caption provider', () => {
     expect(cancel).toHaveBeenCalledOnce();
   });
 
+  it.each([[false, 'unavailable'], [true, 'ambiguous']] as const)(
+    'classifies a 404 with a stalled body from its headers (download %s)', async (download, status) => {
+      vi.useFakeTimers();
+      const cancel = vi.fn();
+      const missing = new Response(new ReadableStream({ cancel }), { status: 404 });
+      const { provider } = setup(...(download ? [listed(resource()), missing] : [missing]));
+      const pending = provider.acquire(target, {}, signal);
+      await vi.advanceTimersByTimeAsync(1001);
+      expect(await pending).toEqual({ status });
+      expect(cancel).toHaveBeenCalledOnce();
+    });
+
+  it('keeps a zero Retry-After on a 403 whose body stalls', async () => {
+    vi.useFakeTimers();
+    const response = new Response(new ReadableStream(), { status: 403, headers: { 'Retry-After': '0' } });
+    const { fetcher, auth } = setup(response);
+    const provider = new YoutubeCaptionProvider({ fetch: fetcher, authorization: auth, now: () => Date.now(), timeoutMs: 1000 });
+    const pending = provider.acquire(target, {}, signal);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(await pending).toEqual({ status: 'restricted', retryAfterMs: 0 });
+  });
+
   it('classifies 401 and Retry-After on 503 from headers when the error body stalls', async () => {
     vi.useFakeTimers();
     for (const [http, outcome] of [[401, { status: 'auth_required' }], [503, { status: 'transient', retryAfterMs: 60_000 }]] as const) {
