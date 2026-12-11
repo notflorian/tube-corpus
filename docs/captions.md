@@ -67,6 +67,10 @@ intervals and equal start times.
 
 The timed-text parsers support UTF-8 BOM, multiline text and common line
 endings. Use plain SRT text and WebVTT cue text or a supported voice label.
+SRT dialogue may quote a time range with other text on the same line. A
+whole SRT text line made only of two timestamp-like values around `-->`, such
+as `3:15 --> 3:20`, is treated as a possibly malformed cue boundary, so the
+file is rejected rather than merging two cues.
 WebVTT files may also declare `Kind: captions` or `Kind: subtitles` and carry a `Language:` header,
 positioning cue settings (vertical, line, position, size, align, region) and
 class, italic, bold, underline and karaoke timestamp tags. A `Language:`

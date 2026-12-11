@@ -46,16 +46,21 @@ describe('authorized local imports', () => {
   });
 
   it.each(['\n2\n', '\n'])('rejects a merged SRT cue with malformed timing after %j', async separator => {
-    for (const timing of ['00:02,000 --> 00:03,000', '00.00.02,000 --> 00.00.03,000']) {
+    for (const timing of ['00:02,000 --> 00:03,000', '00.00.02,000 --> 00.00.03,000', '00:00:xx,000-->00:00:03,000',
+      '00:xx,000 --> 00:03,000', 'xx:00:02,000 --> 00:00:03,000', '3:15 --> 3:20']) {
       const text = '1\n00:00:01,000 --> 00:00:02,000\nHello' + separator + timing + '\nWorld';
       expect(await acquire({ format: 'srt', metadata, text }), timing).toEqual({ status: 'malformed' });
     }
   });
 
-  it('keeps a quoted time range after numeric SRT dialogue', async () => {
-    const text = '1\n00:00:01,000 --> 00:00:02,000\nChapitre\n2\nLa note « 00:00:02,000 --> 00:00:03,000 » est affichée.';
+  it.each([
+    ['Chapitre\n2\nLa note « 00:00:02,000 --> 00:00:03,000 » est affichée.',
+      'Chapitre 2 La note « 00:00:02,000 --> 00:00:03,000 » est affichée.'],
+    ['La note «\n00:00:02,000 --> 00:00:03,000 » est affichée.', 'La note « 00:00:02,000 --> 00:00:03,000 » est affichée.'],
+  ])('keeps a quoted SRT time range in %j', async (dialogue, normalized) => {
+    const text = '1\n00:00:01,000 --> 00:00:02,000\n' + dialogue;
     expect(await acquire({ format: 'srt', metadata, text })).toMatchObject({ status: 'success', track: {
-      cues: [{ text: 'Chapitre 2 La note « 00:00:02,000 --> 00:00:03,000 » est affichée.' }],
+      cues: [{ text: normalized }],
     } });
   });
 

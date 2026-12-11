@@ -66,18 +66,17 @@ function webVttCueText(text: string, startMs: number, endMs: number): string {
   return speaker + ': ' + body;
 }
 
+// A whole line made of two timestamp-like values around an arrow is a cue boundary, even when
+// malformed. Such a line cannot be told apart from dialogue made only of a time range.
+const timestampLike = String.raw`(?=[\w:.,]*\d)(?=[\w:.,]*[:.,])[\w:.,]+`;
+const srtTimingLike = new RegExp(String.raw`^[ \t]*${timestampLike}[ \t]*-->[ \t]*${timestampLike}[ \t]*$`);
+
 function cueText(lines: string[], format: TimedFormat, startMs: number, endMs: number): string {
   const text = lines.join('\n');
   // Detect timing lines at cue boundaries without treating an inline quotation as timing.
   const hasUnexpectedTiming = format === 'vtt'
     ? text.includes('-->')
-    : lines.some((line, index) => {
-      // A line made only of two timestamp-like values is a boundary, whatever their field count or separators.
-      if (/^[ \t]*\d+(?:[:.,]\d+)+[ \t]*-->[ \t]*\d+(?:[:.,]\d+)+[ \t]*$/.test(line)) return true;
-      if (/^[ \t]*\d+:[^\s:]+:\S+[ \t]+-->/.test(line)) return true;
-      // After an index line, an arrow following a leading timestamp-like token is a malformed timing line.
-      return /^\d+$/.test(lines[index - 1]?.trim() ?? '') && /^[ \t]*\d\S*?[ \t]*-->/.test(line);
-    });
+    : lines.some(line => srtTimingLike.test(line));
   check(text.trim() && !hasUnexpectedTiming, 'cue', 'must have an unambiguous text block');
   if (format === 'vtt') return webVttCueText(text, startMs, endMs);
   if (/<\/?[A-Za-z]|\{\\/u.test(text)) throw new AmbiguousCaptionFile();
