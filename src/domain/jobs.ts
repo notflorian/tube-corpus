@@ -44,6 +44,8 @@ export interface Job {
     revision?: number;
     /** Internal fingerprint of the most recently accepted page. */
     lastPageFingerprint?: string;
+    /** Continuation cursors consumed during the current scan, excluding the current cursor. */
+    previousCursors?: string[];
   };
   createdAt: string;
   updatedAt: string;

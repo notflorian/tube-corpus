@@ -142,6 +142,48 @@ describe('persistence and identity', () => {
     await expectStorageError(store.recordDiscoveryPage(jobId, { videos: [], expectedRevision: 2, expectedCursor: null, cursor: null, complete: true }), 'illegal_transition');
   });
 
+  it('restarts an incomplete job without accepting pages from its earlier revision', async () => {
+    await store.putChannel(channel);
+    await store.createJob({ jobId, channelId, status: 'running', options: { preferredLanguages: [], refreshCompleted: false } });
+    const first = { videos: [video(videoA)], expectedRevision: 0, expectedCursor: null, cursor: 'next', complete: false };
+    await store.recordDiscoveryPage(jobId, first);
+    await store.saveTranscriptResult(await store.claimItem(jobId, videoA, 'worker', leaseMs), track(videoA));
+    await store.recordDiscoveryPage(jobId, { videos: [], expectedRevision: 1, expectedCursor: 'next', cursor: 'last', complete: false });
+    const last = { videos: [video(videoB)], expectedRevision: 2, expectedCursor: 'last', cursor: null, complete: true };
+
+    await expectStorageError(store.restartDiscovery(jobId, { cursor: 'next', revision: 1 }), 'stale_discovery');
+    expect(await store.restartDiscovery(jobId, { cursor: 'last', revision: 2 })).toMatchObject({
+      discovery: { cursor: null, complete: false, revision: 3 },
+    });
+    await reopen();
+    expect((await store.getJob(jobId))?.discovery).toEqual({ cursor: null, complete: false, revision: 3 });
+    await expectStorageError(store.recordDiscoveryPage(jobId, first), 'stale_discovery');
+
+    await store.recordDiscoveryPage(jobId, { ...first, expectedRevision: 3 });
+    await store.recordDiscoveryPage(jobId, { videos: [], expectedRevision: 4, expectedCursor: 'next', cursor: 'last', complete: false });
+    await expectStorageError(store.recordDiscoveryPage(jobId, last), 'stale_discovery');
+    const complete = await store.recordDiscoveryPage(jobId, { ...last, expectedRevision: 5 });
+    await expectStorageError(store.restartDiscovery(jobId, complete.discovery), 'illegal_transition');
+    expect(await store.getJobItem(jobId, videoA)).toMatchObject({ status: 'completed' });
+    expect(await store.getTrack(videoA, 'default')).toMatchObject({ complete: true });
+  });
+
+  it('makes newly discovered live, unavailable, and metadata-error items ineligible for acquisition', async () => {
+    await store.putChannel(channel);
+    await store.createJob({ jobId, channelId, status: 'running', options: { preferredLanguages: [], refreshCompleted: false } });
+    await store.recordDiscoveryPage(jobId, { expectedRevision: 0, expectedCursor: null, cursor: null, complete: true, videos: [
+      video(videoA, { availability: 'live_or_upcoming', liveState: 'upcoming' }),
+      video(videoB, { availability: 'unavailable', metadata: null }),
+      video('EXAMPLE0003', { availability: 'metadata_error', metadata: null }),
+    ] });
+
+    const inventory = await store.getDiscoveryInventory(jobId);
+    expect(inventory.job.discovery.complete).toBe(true);
+    expect(inventory.videos.map((entry) => entry.availability)).toEqual(['live_or_upcoming', 'unavailable', 'metadata_error']);
+    expect((await store.listJobItems(jobId)).map((item) => item.status)).toEqual(['deferred_live', 'unavailable', 'needs_review']);
+    expect(await store.claimNextItem(jobId, 'worker', leaseMs)).toBeNull();
+  });
+
   it('resumes a discovery checkpoint saved before revisions at revision zero', async () => {
     await store.putChannel(channel);
     const job = await store.createJob({ jobId, channelId, status: 'running', options: { preferredLanguages: [], refreshCompleted: false } });
@@ -290,6 +332,29 @@ describe('persistence and identity', () => {
     const stored = await store.getVideo(videoA);
     expect(stored?.availability).toBe('unavailable');
     expect(stored?.metadata?.title).toBe('Same title for every fixture');
+  });
+
+  it('keeps known fields when a newly restricted video returns partial metadata', async () => {
+    const original = video(videoA);
+    await store.putVideo(original);
+    const metadata = {
+      ...original.metadata!,
+      title: 'Updated source title',
+      description: { status: 'unavailable' } as const,
+      publishedAt: null,
+      durationMs: null,
+      language: 'und',
+    };
+    const restricted = video(videoA, { availability: 'restricted', metadata });
+    const saved = await store.putVideo(restricted);
+    expect(saved).toMatchObject({
+      availability: 'restricted',
+      metadata: { ...original.metadata, title: metadata.title },
+    });
+
+    const emptyDescription = { status: 'available', text: '' } as const;
+    await store.putVideo({ ...restricted, metadata: { ...metadata, description: emptyDescription } });
+    expect((await store.getVideo(videoA))?.metadata?.description).toEqual(emptyDescription);
   });
 });
 

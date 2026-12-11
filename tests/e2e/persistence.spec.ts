@@ -3,19 +3,18 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { chromium, expect, test, type BrowserContext, type Page } from '@playwright/test';
 import { build } from 'vite';
-import type * as CorpusStoreModule from '../../src/storage/corpus-store';
+import type * as CatalogTestModule from '../fixtures/browser-catalog';
 import { channel, track, video } from '../fixtures/records';
 
 declare global {
-  var TubeCorpusStorage: typeof CorpusStoreModule;
+  var TubeCorpusStorage: typeof CatalogTestModule;
 }
 
 const extensionPath = resolve('dist');
 let storageBundle: string;
 let profileDir: string;
 
-// The storage module is not part of the shipped extension yet, so the test bundles it and
-// evaluates it in an extension page to exercise Chromium's IndexedDB in the extension origin.
+// Evaluate the test bundle in an extension page to exercise Chromium's actual IndexedDB.
 test.beforeAll(async () => {
   const output = await build({
     configFile: false,
@@ -23,7 +22,7 @@ test.beforeAll(async () => {
     build: {
       write: false,
       minify: false,
-      lib: { entry: resolve('src/storage/corpus-store.ts'), formats: ['iife'], name: 'TubeCorpusStorage' },
+      lib: { entry: resolve('tests/fixtures/browser-catalog.ts'), formats: ['iife'], name: 'TubeCorpusStorage' },
     },
   });
   const [{ output: [chunk] }] = Array.isArray(output) ? output : [output as never];
@@ -136,4 +135,47 @@ test('Chromium IndexedDB grants one concurrent claim across jobs and rolls back 
     track: null,
     status: 'running',
   });
+});
+
+test('resumes catalog pagination after restarting Chromium with the same profile', async () => {
+  const first = await launch();
+  try {
+    const interrupted = await first.page.evaluate(async () => {
+      const { CatalogDiscovery, YoutubeCatalog, openCorpusStore, youtubeCatalogFixture } = TubeCorpusStorage;
+      const store = await openCorpusStore({ indexedDB });
+      const fixture = youtubeCatalogFixture();
+      const provider = new YoutubeCatalog({
+        apiKey: 'fixture-only',
+        fetch: async (input, init) => {
+          if (new URL(String(input)).searchParams.get('pageToken') === 'page-2') throw new TypeError('Synthetic disconnect');
+          return fixture.fetch(input, init);
+        },
+      });
+      const result = await new CatalogDiscovery(provider, store).start('@synthetic', 'browser-catalog');
+      const job = await store.getJob('browser-catalog');
+      store.close();
+      return { complete: result.complete, error: result.error?.code, total: result.counts.total, cursor: job?.discovery.cursor };
+    });
+    expect(interrupted).toEqual({ complete: false, error: 'network', total: 50, cursor: 'page-2' });
+  } finally {
+    await first.context.close();
+  }
+
+  const second = await launch();
+  try {
+    expect(second.extensionId).toBe(first.extensionId);
+    const resumed = await second.page.evaluate(async () => {
+      const { CatalogDiscovery, YoutubeCatalog, openCorpusStore, youtubeCatalogFixture } = TubeCorpusStorage;
+      const store = await openCorpusStore({ indexedDB });
+      const fixture = youtubeCatalogFixture();
+      const provider = new YoutubeCatalog({ apiKey: 'fixture-only', fetch: fixture.fetch });
+      const result = await new CatalogDiscovery(provider, store).resume('browser-catalog');
+      const pages = fixture.requests.filter(({ endpoint }) => endpoint === 'playlistItems').map(({ pageToken }) => pageToken);
+      store.close();
+      return { complete: result.complete, error: result.error?.code ?? null, total: result.counts.total, pages };
+    });
+    expect(resumed).toEqual({ complete: true, error: null, total: 123, pages: ['page-2', 'page-3'] });
+  } finally {
+    await second.context.close();
+  }
 });

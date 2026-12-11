@@ -276,7 +276,7 @@ export class CorpusStore {
   }
 
   /**
-   * Stores one page of discovered videos, adds a pending item for each video new to the job,
+   * Stores one page of discovered videos, adds an item for each video new to the job,
    * and advances the discovery checkpoint in the same transaction. Existing items are left
    * untouched, so incremental discovery never resets completed work.
    */
@@ -310,12 +310,7 @@ export class CorpusStore {
       if (job.discovery.cursor !== expectedCursor || revision !== expectedRevision) {
         throw new StorageError('stale_discovery', 'The discovery checkpoint changed before this page was saved.');
       }
-      if (job.status === 'finished' || job.status === 'cancelled') {
-        throw new StorageError('illegal_transition', `A ${job.status} job cannot record discovery.`);
-      }
-      if (job.discovery.complete) {
-        throw new StorageError('illegal_transition', 'Discovery is already complete for this job.');
-      }
+      requireOpenDiscovery(job);
       const now = this.timestamp();
       const items = tx.objectStore('jobItems');
       for (const video of videos) {
@@ -324,7 +319,7 @@ export class CorpusStore {
         }
         await upsertVideo(tx, video);
         if (!await request(items.getKey([jobId, video.videoId]))) {
-          await request(items.add(newItem(jobId, video.videoId, now)));
+          await request(items.add(newItem(jobId, video, now)));
         }
       }
       const updated: Job = {
@@ -332,8 +327,44 @@ export class CorpusStore {
         discovery: { cursor, complete, revision: revision + 1, lastPageFingerprint },
         updatedAt: now,
       };
+      if (!complete && expectedCursor !== null) {
+        updated.discovery.previousCursors = [...(job.discovery.previousCursors ?? []), expectedCursor];
+      }
       await request(tx.objectStore('jobs').put(updated));
       return updated;
+    });
+  }
+
+  /** Clears a broken continuation and fences in-flight pages without changing the inventory. */
+  async restartDiscovery(jobId: string, expected: { cursor: string | null; revision?: number }): Promise<Job> {
+    const { cursor, revision = 0 } = this.validate(() => {
+      check(isRecord(expected) && isDiscoveryCursor(expected.cursor), 'expected.cursor', 'must be a discovery cursor');
+      check(expected.revision === undefined || isNonNegativeSafeInteger(expected.revision), 'expected.revision', 'must be a nonnegative safe integer');
+      return expected;
+    });
+    return this.write(['jobs'], async (tx) => {
+      const job = await getRequired<Job>(tx, 'jobs', jobId, 'job');
+      if (job.discovery.cursor !== cursor || (job.discovery.revision ?? 0) !== revision) {
+        throw new StorageError('stale_discovery', 'The discovery checkpoint changed before it could be restarted.');
+      }
+      requireOpenDiscovery(job);
+      const updated: Job = {
+        ...job,
+        discovery: { cursor: null, complete: false, revision: revision + 1 },
+        updatedAt: this.timestamp(),
+      };
+      await request(tx.objectStore('jobs').put(updated));
+      return updated;
+    });
+  }
+
+  /** Reads the checkpoint and its inventory in one snapshot, including earlier scan attempts. */
+  getDiscoveryInventory(jobId: string): Promise<{ job: Job; videos: Video[] }> {
+    return this.read(['jobs', 'jobItems', 'videos'], async (tx) => {
+      const job = await getRequired<Job>(tx, 'jobs', jobId, 'job');
+      const items = await request(tx.objectStore('jobItems').index('byJobId').getAll(jobId)) as JobItem[];
+      const videos = await Promise.all(items.map((item) => getRequired<Video>(tx, 'videos', item.videoId, 'video')));
+      return { job, videos };
     });
   }
 
@@ -625,15 +656,35 @@ async function getRequired<T>(tx: IDBTransaction, store: StoreName, key: IDBVali
 }
 
 /**
- * Stores a video. A later observation without metadata (for example after the video became
- * unavailable) keeps the last known metadata instead of erasing it.
+ * Stores a video and retains previously known fields when access has been lost.
  */
 async function upsertVideo(tx: IDBTransaction, video: Video): Promise<Video> {
   const videos = tx.objectStore('videos');
   const existing = await request(videos.get(video.videoId)) as Video | undefined;
-  const stored: Video = video.metadata === null && existing?.metadata
-    ? { ...video, metadata: existing.metadata }
-    : video;
+  if (video.metadata === null && existing && existing.channel.channelId !== video.channel.channelId) {
+    throw new StorageError('identity_mismatch', 'The video was previously recorded for a different channel.');
+  }
+  const previous = existing?.metadata;
+  const { metadata } = video;
+  let stored = video;
+  if (previous && metadata === null) {
+    stored = { ...video, metadata: previous };
+  } else if (previous && metadata && existing.channel.channelId === video.channel.channelId
+    && (video.availability === 'unavailable' || video.availability === 'restricted')) {
+    stored = {
+      ...video,
+      metadata: {
+        ...metadata,
+        description: metadata.description.status === 'unavailable' ? previous.description : metadata.description,
+        publishedAt: metadata.publishedAt ?? previous.publishedAt,
+        durationMs: metadata.durationMs ?? previous.durationMs,
+        language: metadata.language === 'und' ? previous.language : metadata.language,
+        chapters: metadata.chapters ?? previous.chapters,
+        authors: metadata.authors.length === 0 ? previous.authors : metadata.authors,
+        speakers: metadata.speakers.length === 0 ? previous.speakers : metadata.speakers,
+      },
+    };
+  }
   await request(videos.put(stored));
   return stored;
 }
@@ -670,17 +721,34 @@ function isDue(item: JobItem, now: number): boolean {
   return item.retryAt <= now;
 }
 
-function newItem(jobId: string, videoId: string, now: string): JobItem {
+function requireOpenDiscovery(job: Job): void {
+  if (job.status === 'finished' || job.status === 'cancelled') {
+    throw new StorageError('illegal_transition', `A ${job.status} job cannot record discovery.`);
+  }
+  if (job.discovery.complete) {
+    throw new StorageError('illegal_transition', 'Discovery is already complete for this job.');
+  }
+}
+
+const initialItemStatuses: Record<Video['availability'], JobItemStatus> = {
+  available: 'pending',
+  live_or_upcoming: 'deferred_live',
+  unavailable: 'unavailable',
+  restricted: 'restricted',
+  metadata_error: 'needs_review',
+};
+
+function newItem(jobId: string, video: Video, now: string): JobItem {
   return {
     jobId,
-    videoId,
-    status: 'pending',
+    videoId: video.videoId,
+    status: initialItemStatuses[video.availability],
     attempts: 0,
     retryAt: null,
     lease: null,
     generation: 0,
     trackKey: null,
-    error: null,
+    error: video.availability === 'metadata_error' ? { code: 'malformed_response', detail: null } : null,
     updatedAt: now,
   };
 }

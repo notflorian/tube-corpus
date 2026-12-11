@@ -43,7 +43,8 @@ export interface Speaker {
   name: string;
 }
 
-export type VideoAvailability = 'available' | 'restricted' | 'live_or_upcoming' | 'unavailable';
+export type VideoAvailability = 'available' | 'restricted' | 'live_or_upcoming' | 'unavailable' | 'metadata_error';
+export type VideoLiveState = 'live' | 'upcoming' | 'archived';
 
 /** Source metadata exactly as provided; unknown values are null or `und`, never guessed. */
 export interface VideoMetadata {
@@ -66,6 +67,8 @@ export interface Video {
   channel: Channel;
   url: string;
   availability: VideoAvailability;
+  /** Present only when the source provides evidence of a live-stream state. */
+  liveState?: VideoLiveState;
   metadata: VideoMetadata | null;
 }
 
@@ -112,7 +115,7 @@ export interface TranscriptTrack extends TranscriptTrackInput {
   contentRevision: number;
 }
 
-const availabilities: readonly VideoAvailability[] = ['available', 'restricted', 'live_or_upcoming', 'unavailable'];
+const availabilities: readonly VideoAvailability[] = ['available', 'restricted', 'live_or_upcoming', 'unavailable', 'metadata_error'];
 const captionTypes: readonly CaptionType[] = ['manual', 'automatic', 'asr', 'unknown'];
 const sources: readonly TranscriptSource[] = ['captions_api', 'local_import', 'transcript_panel', 'synthetic'];
 const trackKeyPattern = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
@@ -204,10 +207,12 @@ function parseMetadata(value: unknown, field: string): VideoMetadata {
 /** Validates an untrusted video record and returns a copy containing only contract fields. */
 export function parseVideo(value: unknown, field = 'video'): Video {
   check(isRecord(value), field, 'must be an object');
-  const { videoId, url, availability, metadata } = value;
+  const { videoId, url, availability, liveState, metadata } = value;
   check(isVideoId(videoId), `${field}.videoId`, 'must be a YouTube video ID');
   check(url === canonicalWatchUrl(videoId), `${field}.url`, 'must be the canonical watch URL');
   check(availabilities.includes(availability as VideoAvailability), `${field}.availability`, 'must be a known availability');
+  check(liveState === undefined || liveState === 'live' || liveState === 'upcoming' || liveState === 'archived',
+    `${field}.liveState`, 'must be a known live-stream state when present');
   check(
     metadata !== null || availability !== 'available',
     `${field}.metadata`,
@@ -218,6 +223,7 @@ export function parseVideo(value: unknown, field = 'video'): Video {
     channel: parseChannel(value.channel, `${field}.channel`),
     url,
     availability: availability as VideoAvailability,
+    ...(liveState === undefined ? {} : { liveState }),
     metadata: metadata === null ? null : parseMetadata(metadata, `${field}.metadata`),
   };
 }
