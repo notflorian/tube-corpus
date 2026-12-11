@@ -110,7 +110,7 @@ describe('official caption provider', () => {
     const response = Response.json({ error: { errors: [{ reason }], message: privateDetail } },
       { status: http, headers: { 'Retry-After': '15' } });
     const { provider, auth, fetcher } = setup(listed(resource()), response);
-    const delayed = ['transient', 'rate_limited', 'quota_exhausted'].includes(status);
+    const delayed = ['restricted', 'transient', 'rate_limited', 'quota_exhausted'].includes(status);
     const outcome = { status, ...(delayed ? { retryAfterMs: 15000 } : {}) };
     expect(await provider.acquire(target, {}, signal)).toEqual(outcome);
     if (delayed) expect(await provider.acquire(target, {}, signal)).toEqual(outcome);
@@ -169,6 +169,21 @@ describe('official caption provider', () => {
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
+  it.each([50, 1000])('preserves a 403 with a stalled body under a %i ms acquisition deadline', async timeoutMs => {
+    vi.useFakeTimers();
+    const cancel = vi.fn();
+    const response = new Response(new ReadableStream({ cancel }), { status: 403, headers: { 'Retry-After': '60' } });
+    const { fetcher, auth } = setup(response, listed());
+    const provider = new YoutubeCaptionProvider({ fetch: fetcher, authorization: auth, now: () => 0, timeoutMs });
+    const pending = provider.acquire(target, {}, signal);
+    await vi.advanceTimersByTimeAsync(Math.min(timeoutMs, 250));
+    const outcome = { status: 'restricted', retryAfterMs: 60_000 };
+    expect(await pending).toEqual(outcome);
+    expect(await provider.acquire(target, {}, signal)).toEqual(outcome);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
   it('classifies 401 and Retry-After on 503 from headers when the error body stalls', async () => {
     vi.useFakeTimers();
     for (const [http, outcome] of [[401, { status: 'auth_required' }], [503, { status: 'transient', retryAfterMs: 60_000 }]] as const) {
@@ -204,7 +219,8 @@ describe('official caption provider', () => {
   });
 
   it('preserves a refusal or rate limit when its error body cannot be read', async () => {
-    for (const [http, outcome] of [[403, { status: 'restricted' }], [429, { status: 'rate_limited', retryAfterMs: 2000 }]] as const) {
+    for (const [http, outcome] of [[403, { status: 'restricted', retryAfterMs: 2000 }],
+      [429, { status: 'rate_limited', retryAfterMs: 2000 }]] as const) {
       const response = new Response(null, { status: http, headers: { 'Retry-After': '2' } });
       vi.spyOn(response, 'json').mockRejectedValue(new Error(privateDetail));
       const { provider } = setup(response);

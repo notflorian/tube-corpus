@@ -20,8 +20,11 @@ function timestamp(value: string, format: TimedFormat): number {
 
 function webVttCueText(text: string, startMs: number, endMs: number): string {
   // Keep the text tokens separate so removing a tag cannot join fragments into a character reference.
-  const presentationTag = /^<\/?[ciub](?:\.[^\s<>.]+)*>$/u;
+  const presentationTag = /^<([ciub])(?:\.[^\s<>.]+)*>$/u;
+  const voiceTag = /^<v[ \t]+([^<>\n]+)>$/u;
+  const endTag = /^<\/([ciubv])>$/u;
   const inlineTimestamp = /^<((?:\d{2,}:)?[0-5]\d:[0-5]\d\.\d{3})>$/u;
+  const openTags: string[] = [];
   let previousMs = startMs;
   const tokens = text.split(/(<[^<>\n]*>)/u).filter(token => {
     const inline = inlineTimestamp.exec(token);
@@ -32,9 +35,25 @@ function webVttCueText(text: string, startMs: number, endMs: number): string {
       previousMs = ms;
       return false;
     }
-    return token !== '' && !presentationTag.test(token);
+    const presentation = presentationTag.exec(token);
+    if (presentation) {
+      openTags.push(presentation[1]);
+      return false;
+    }
+    if (voiceTag.test(token)) {
+      openTags.push('v');
+    }
+    const end = endTag.exec(token);
+    if (end) {
+      check(openTags.pop() === end[1], 'cue', 'WebVTT tags must close in nesting order');
+      return end[1] === 'v';
+    }
+    return token !== '';
   });
-  const voice = /^<v[ \t]+([^<>\n]+)>$/u.exec(tokens[0] ?? '');
+  const voice = voiceTag.exec(tokens[0] ?? '');
+  // Only a voice span covering the entire cue may omit its end tag.
+  check(!openTags.length || (openTags.length === 1 && openTags[0] === 'v' && voice && text.startsWith(voice[0])),
+    'cue', 'WebVTT tags must be closed');
   if (voice) {
     tokens.shift();
     if (tokens.at(-1) === '</v>') tokens.pop();
@@ -49,11 +68,15 @@ function webVttCueText(text: string, startMs: number, endMs: number): string {
 
 function cueText(lines: string[], format: TimedFormat, startMs: number, endMs: number): string {
   const text = lines.join('\n');
-  // A timestamp-shaped arrow line signals a merged cue whatever its spacing; dialogue arrows stay accepted.
+  // Detect timing lines at cue boundaries without treating an inline quotation as timing.
   const hasUnexpectedTiming = format === 'vtt'
     ? text.includes('-->')
-    : lines.some(line => /^[ \t]*\d+:[^\s:]+:\S+[ \t]+-->/.test(line)
-      || /\d+:\d+:\d+(?:[,.]\d+)?[ \t]*-->[ \t]*\d+:\d+:\d+/.test(line));
+    : lines.some((line, index) => {
+      if (/^[ \t]*\d+:\d+:\d+(?:[,.]\d+)?[ \t]*-->[ \t]*\d+:\d+:\d+(?:[,.]\d+)?[ \t]*$/.test(line)) return true;
+      if (/^[ \t]*\d+:[^\s:]+:\S+[ \t]+-->/.test(line)) return true;
+      return /^\d+$/.test(lines[index - 1]?.trim() ?? '')
+        && /^[ \t]*(?:[^\s:]+:){2}\S+[ \t]*-->/.test(line);
+    });
   check(text.trim() && !hasUnexpectedTiming, 'cue', 'must have an unambiguous text block');
   if (format === 'vtt') return webVttCueText(text, startMs, endMs);
   if (/<\/?[A-Za-z]|\{\\/u.test(text)) throw new AmbiguousCaptionFile();
@@ -71,7 +94,9 @@ export function parseTimedText(format: TimedFormat, input: string, language: str
     // Unknown headers can affect interpretation, such as X-TIMESTAMP-MAP shifting cue offsets.
     for (const line of headers) {
       const header = /^(Kind|Language):[ \t]*([^\s:][^:]*)$/.exec(line);
-      if (!header || (header[1] === 'Language' && Intl.getCanonicalLocales(header[2].trim())[0] !== language)) {
+      if (!header) throw new AmbiguousCaptionFile();
+      const value = header[2].trim();
+      if (header[1] === 'Kind' ? !['captions', 'subtitles'].includes(value) : Intl.getCanonicalLocales(value)[0] !== language) {
         throw new AmbiguousCaptionFile();
       }
     }

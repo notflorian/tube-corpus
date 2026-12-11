@@ -67,12 +67,12 @@ intervals and equal start times.
 
 The timed-text parsers support UTF-8 BOM, multiline text and common line
 endings. Use plain SRT text and WebVTT cue text or a supported voice label.
-WebVTT files may also carry descriptive `Kind:` and `Language:` header lines,
+WebVTT files may also declare `Kind: captions` or `Kind: subtitles` and carry a `Language:` header,
 positioning cue settings (vertical, line, position, size, align, region) and
 class, italic, bold, underline and karaoke timestamp tags. A `Language:`
 header must match the canonical language of the declared or listed track.
 The parser decodes WebVTT entities within each text token and removes
-presentation tags while keeping the enclosed text and cue timing. A WebVTT
+properly nested presentation tags while keeping the enclosed text and cue timing. A WebVTT
 cue must end after it starts. Other headers such as X-TIMESTAMP-MAP, STYLE
 and REGION blocks, ruby and language spans, SRT markup and SRT cue settings
 require review. Supply a losslessly converted authorized JSON file when the
@@ -156,7 +156,7 @@ explicit-language fallback also generate storage-compatible quality flags.
 | --- | --- |
 | success | Persist the validated track and completion checkpoint atomically under the current lease. |
 | no_captions, language_unavailable, unavailable | Record the corresponding item status. A new language policy requires operator action. |
-| auth_required, consent_refused, restricted | Pause and surface the authorization or rights decision. Resume only after operator action. |
+| auth_required, consent_refused, restricted | Pause and surface the authorization or rights decision. Resume only after operator action and honor any returned retryAfterMs. |
 | rate_limited, quota_exhausted | Pause and honor the returned retryAfterMs when present. |
 | transient, timeout | Record a retryable failure and apply the runner's bounded backoff. |
 | cancelled | Release the lease and preserve existing results. |

@@ -39,14 +39,14 @@ describe('authorized local imports', () => {
   });
 
   it('keeps a literal arrow in plain SRT dialogue', async () => {
-    const text = '1\n00:00:01,000 --> 00:00:02,000\nFollow A --> B.\n3:15 --> Break';
+    const text = '1\n00:00:01,000 --> 00:00:02,000\nFollow A --> B.\n3:15 --> Break\nLa note « 01:02:03 --> 01:02:04 » est affichée.';
     expect(await acquire({ format: 'srt', metadata, text })).toMatchObject({ status: 'success', track: {
-      cues: [{ startMs: 1000, endMs: 2000, text: 'Follow A --> B. 3:15 --> Break' }],
+      cues: [{ startMs: 1000, endMs: 2000, text: 'Follow A --> B. 3:15 --> Break La note « 01:02:03 --> 01:02:04 » est affichée.' }],
     } });
   });
 
-  it('rejects an SRT cue whose unspaced timing line was merged into the previous cue', async () => {
-    const text = '1\n00:00:01,000 --> 00:00:02,000\nFirst.\n2\n00:00:02,000-->00:00:03,000\nSecond.';
+  it.each(['00:00:02,000', '00:00:xx,000'])('rejects a merged SRT cue with unspaced timing starting at %s', async start => {
+    const text = '1\n00:00:01,000 --> 00:00:02,000\nFirst.\n2\n' + start + '-->00:00:03,000\nSecond.';
     expect(await acquire({ format: 'srt', metadata, text })).toEqual({ status: 'malformed' });
   });
 
@@ -96,6 +96,16 @@ describe('authorized local imports', () => {
   it('rejects a WebVTT language header that conflicts with the import declaration', async () => {
     const text = 'WEBVTT\nLanguage: en\n\n00:01.000 --> 00:02.000\nHello.';
     expect(await acquire({ format: 'vtt', metadata, text })).toEqual({ status: 'ambiguous' });
+  });
+
+  it('rejects a declared WebVTT chapter track', async () => {
+    const text = 'WEBVTT\nKind: chapters\nLanguage: fr\n\n00:01.000 --> 00:02.000\nIntroduction';
+    expect(await acquire({ format: 'vtt', metadata, text })).toEqual({ status: 'ambiguous' });
+  });
+
+  it.each(['<i><v Alice>Bonjour</i></v>', '<v Alice><i>Bonjour'])('rejects malformed WebVTT span nesting in %s', async payload => {
+    const text = 'WEBVTT\n\n00:01.000 --> 00:02.000\n' + payload;
+    expect(await acquire({ format: 'vtt', metadata, text })).toEqual({ status: 'malformed' });
   });
 
   it('decodes entity-encoded SRT once and refuses plain-declared WebVTT', async () => {

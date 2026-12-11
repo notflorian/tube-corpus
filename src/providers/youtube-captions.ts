@@ -3,7 +3,7 @@ import { isLanguageTag } from '../domain/language';
 import { parseTranscriptTrack } from '../domain/records';
 import { isRecord, isUtcTimestamp } from '../domain/validation';
 import type { CaptionAuthorization } from './caption-authorization';
-import { type CaptionCandidate, type CaptionProvider, type CaptionResult, type CaptionVideo, type LanguagePolicy,
+import { type CaptionCandidate, type CaptionFailure, type CaptionProvider, type CaptionResult, type CaptionVideo, type LanguagePolicy,
   captionQualityFlags, normalizeCaptionCues, selectCaptionTrack } from './caption-contract';
 import { AmbiguousCaptionFile, parseTimedText } from './caption-files';
 import { CaptionRequestError, CaptionTransport } from './caption-transport';
@@ -74,11 +74,16 @@ export class YoutubeCaptionProvider implements CaptionProvider {
     const cancel = () => controller.abort('cancelled');
     signal.addEventListener('abort', cancel, { once: true });
     const timer = setTimeout(() => controller.abort('timeout'), this.timeoutMs);
+    let forbiddenFallback: (() => CaptionFailure) | undefined;
     const interrupted = new Promise<CaptionResult>(resolve => controller.signal.addEventListener('abort', () => {
-      resolve({ status: controller.signal.reason === 'timeout' ? 'timeout' : 'cancelled' });
+      resolve(controller.signal.reason === 'timeout' ? forbiddenFallback?.() ?? { status: 'timeout' } : { status: 'cancelled' });
     }, { once: true }));
     try {
-      return await Promise.race([this.acquireAuthorized(video.videoId, video.metadata?.language ?? null, policy, controller.signal), interrupted]);
+      return await Promise.race([
+        this.acquireAuthorized(video.videoId, video.metadata?.language ?? null, policy, controller.signal,
+          fallback => { forbiddenFallback = fallback; }),
+        interrupted,
+      ]);
     } catch (error) {
       if (error instanceof CaptionRequestError) return error.outcome;
       return { status: error instanceof AmbiguousCaptionFile ? 'ambiguous' : 'malformed' };
@@ -88,12 +93,13 @@ export class YoutubeCaptionProvider implements CaptionProvider {
     }
   }
 
-  private async acquireAuthorized(videoId: string, original: string | null, policy: LanguagePolicy, signal: AbortSignal): Promise<CaptionResult> {
+  private async acquireAuthorized(videoId: string, original: string | null, policy: LanguagePolicy, signal: AbortSignal,
+    onForbidden: (fallback: () => CaptionFailure) => void): Promise<CaptionResult> {
     let token: string | null;
     try { token = await this.authorization.currentToken(); } catch { token = null; }
     if (!token) return { status: 'auth_required' };
     try {
-      const tracks = await candidates(await this.transport.read(videoId, false, token, signal), videoId);
+      const tracks = await candidates(await this.transport.read(videoId, false, token, signal, onForbidden), videoId);
       const ready = tracks.filter(track => track.complete);
       const selected = selectCaptionTrack(ready, original, policy);
       if (selected.status !== 'selected') {
@@ -102,7 +108,7 @@ export class YoutubeCaptionProvider implements CaptionProvider {
         return selected;
       }
       const { candidate, selection } = selected;
-      const text = await this.transport.read(candidate.id, true, token, signal);
+      const text = await this.transport.read(candidate.id, true, token, signal, onForbidden);
       const raw = parseTimedText('vtt', text, candidate.language);
       if (!raw.length) return { status: 'incomplete' };
       const track = parseTranscriptTrack({

@@ -19,12 +19,29 @@ function classify(status: number, body: unknown, download: boolean): CaptionFail
   return 'malformed';
 }
 
+async function forbiddenBody(response: Response, signal: AbortSignal): Promise<unknown> {
+  if (!response.body) return undefined;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 250);
+  try {
+    const body = response.body.pipeThrough(new TransformStream(), {
+      signal: AbortSignal.any([signal, controller.signal]),
+    });
+    return await new Response(body).json();
+  } catch {
+    return undefined;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export class CaptionTransport {
   private cooldown?: { until: number; status: CaptionFailure['status'] };
 
   constructor(private readonly fetcher: typeof fetch, private readonly now: () => number) {}
 
-  async read(videoOrTrackId: string, download: boolean, token: string, signal: AbortSignal): Promise<string> {
+  async read(videoOrTrackId: string, download: boolean, token: string, signal: AbortSignal,
+    onForbidden: (fallback: () => CaptionFailure) => void): Promise<string> {
     signal.throwIfAborted();
     if (this.cooldown && this.cooldown.until > this.now()) {
       throw new CaptionRequestError({ status: this.cooldown.status, retryAfterMs: this.cooldown.until - this.now() });
@@ -46,6 +63,18 @@ export class CaptionTransport {
     }
     signal.throwIfAborted();
     if (!response.ok) {
+      const header = response.headers.get('Retry-After');
+      const receivedAt = this.now();
+      const until = header && /^\d+$/.test(header) ? receivedAt + Number(header) * 1000 : Date.parse(header ?? '');
+      const failure = (status: CaptionFailure['status']): CaptionFailure => {
+        const now = this.now();
+        if (Number.isSafeInteger(until) && until >= now
+          && ['restricted', 'quota_exhausted', 'rate_limited', 'transient'].includes(status)) {
+          if (until >= (this.cooldown?.until ?? 0)) this.cooldown = { until, status };
+          return { status, retryAfterMs: until - now };
+        }
+        return { status };
+      };
       let status: CaptionFailure['status'];
       // These statuses classify from headers alone, so a stalled error body cannot hide them.
       const headerStatus = response.status === 401 ? 'auth_required' : response.status === 429 ? 'rate_limited'
@@ -53,20 +82,19 @@ export class CaptionTransport {
       if (headerStatus) {
         status = headerStatus;
         void response.body?.cancel().catch(() => {});
+      } else if (response.status === 403) {
+        // The acquisition deadline may expire before the body classification budget.
+        onForbidden(() => failure('restricted'));
+        const body = await forbiddenBody(response, signal);
+        signal.throwIfAborted();
+        status = classify(response.status, body, download);
       } else {
         let body: unknown;
         try { body = await response.json(); } catch { /* Status still classifies non-JSON failures. */ }
         signal.throwIfAborted();
         status = classify(response.status, body, download);
       }
-      const header = response.headers.get('Retry-After');
-      const now = this.now();
-      const until = header && /^\d+$/.test(header) ? now + Number(header) * 1000 : Date.parse(header ?? '');
-      if (Number.isSafeInteger(until) && until >= now && ['quota_exhausted', 'rate_limited', 'transient'].includes(status)) {
-        if (until >= (this.cooldown?.until ?? 0)) this.cooldown = { until, status };
-        throw new CaptionRequestError({ status, retryAfterMs: until - now });
-      }
-      throw new CaptionRequestError({ status });
+      throw new CaptionRequestError(failure(status));
     }
     if (response.status !== 200 || response.headers.has('Content-Range')) throw new CaptionRequestError({ status: 'incomplete' });
     if (response.url && response.url !== url.href) throw new CaptionRequestError({ status: 'identity_mismatch' });
