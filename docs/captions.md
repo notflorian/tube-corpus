@@ -67,7 +67,12 @@ intervals and equal start times.
 
 The timed-text parsers support UTF-8 BOM, multiline text and common line
 endings. Use plain SRT text and WebVTT cue text or a supported voice label.
-Unsupported markup, layout settings and structural constructs can require
+WebVTT files may also carry descriptive `Kind:` and `Language:` header lines,
+positioning cue settings (vertical, line, position, size, align, region) and
+class, italic, bold, underline and karaoke timestamp tags. These only affect
+presentation: the parser removes them and keeps the enclosed text and the cue
+timing unchanged. Other headers such as X-TIMESTAMP-MAP, STYLE and REGION
+blocks, ruby and language spans, SRT markup and SRT cue settings require
 review. Supply a losslessly converted authorized JSON file when the source
 uses features outside the supported subset.
 
@@ -135,9 +140,13 @@ provider's `acquire` method. An explicit requestedLanguage gets an exact match
 first, then a primary-subtag match. Set allowFallback to true to proceed
 when the requested language is unavailable. Subsequent priorities are the
 known original audio language, ordered preferredLanguages (default fr, en),
-and an available nontranslated track. Within a language tier, manual tracks
-precede automatic/ASR tracks, followed by unknown tracks. The stable track
-key breaks ties in ordinal order. The result reports the selection reason,
+and an available nontranslated track. Only the explicit request ranks an
+exact tag ahead of a regional variant. In the original-language and preference
+tiers every variant of the primary language has equal priority, and the
+original-language tier ignores translated tracks. Within a tier, nontranslated
+tracks precede translated ones, then manual tracks precede automatic/ASR
+tracks, followed by unknown tracks. An exact tag breaks a remaining tie, and
+the stable track key breaks ties in ordinal order. The result reports the selection reason,
 actual language and any fallback. Unknown language, unknown type and an
 explicit-language fallback also generate storage-compatible quality flags.
 

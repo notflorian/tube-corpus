@@ -45,6 +45,23 @@ describe('authorized local imports', () => {
     } });
   });
 
+  it('accepts descriptive WebVTT headers, cue settings and styling tags without changing text or timing', async () => {
+    const text = 'WEBVTT\nKind: captions\nLanguage: fr\n\n00:00:01.000 --> 00:00:02.500 align:start position:0%\n'
+      + '<v Alice><i>Bon</i><00:00:01.500><c.colorE5E5E5> jour</c> &amp;amp; <b>salut</b></v>';
+    expect(await acquire({ format: 'vtt', metadata, text })).toMatchObject({ track: {
+      cues: [{ startMs: 1000, endMs: 2500, text: 'Alice: Bon jour &amp; salut' }],
+    } });
+  });
+
+  it('decodes entity-encoded SRT once and refuses plain-declared WebVTT', async () => {
+    const srt = { format: 'srt', text: '1\n00:00:01,000 --> 00:00:02,000\nA &amp;amp; B', metadata } as const;
+    expect(await acquire({ ...srt, metadata: { ...metadata, textEncoding: 'html' } }))
+      .toMatchObject({ track: { cues: [{ text: 'A &amp; B' }] } });
+    expect(await acquire(srt)).toMatchObject({ track: { cues: [{ text: 'A &amp;amp; B' }] } });
+    expect(await acquire({ format: 'vtt', text: 'WEBVTT\n\n00:01.000 --> 00:02.000\na', metadata: { ...metadata, textEncoding: 'plain' } }))
+      .toEqual({ status: 'ambiguous' });
+  });
+
   it.each([
     [{ videoId: 'abc123DEF46' }, 'identity_mismatch'],
     [{ trackKey: 'youtube:other' }, 'malformed'],
@@ -86,8 +103,11 @@ describe('authorized local imports', () => {
     ['vtt', 'WEBVTT\n\nSTYLE\n::cue {color:red}', 'ambiguous'],
     ['vtt', 'WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00.000,MPEGTS:90', 'ambiguous'],
     ['vtt', 'WEBVTT\n\nREGION\nid:a', 'ambiguous'],
-    ['vtt', 'WEBVTT\n\n00:00.100 --> 00:01.000 align:center\na', 'ambiguous'],
-    ['vtt', 'WEBVTT\n\n00:00.100 --> 00:01.000\n<c.loud>a</c>', 'ambiguous'],
+    ['vtt', 'WEBVTT\n\n00:00.100 --> 00:01.000 align:center unknown\na', 'ambiguous'],
+    ['vtt', 'WEBVTT\n\n00:00.100 --> 00:01.000 colour:red\na', 'ambiguous'],
+    ['vtt', 'WEBVTT\n\n00:00.100 --> 00:01.000\n<lang en>a</lang>', 'ambiguous'],
+    ['vtt', 'WEBVTT\nKind: captions\nNote: private\n\n00:00.100 --> 00:01.000\na', 'ambiguous'],
+    ['srt', '1\n00:00:00,100 --> 00:00:01,000 align:center\na', 'ambiguous'],
     ['vtt', 'WEBVTT\n\nNOTE private\n00:00.100 --> 00:01.000\na', 'malformed'],
     ['vtt', 'WEBVTT\n\n00:60.000 --> 01:00.000\na', 'malformed'],
     ['vtt', 'WEBVTT\n\n00:00.001 --> 00:01.000\na\n00:01.123 --> 00:02.000\nb', 'malformed'],

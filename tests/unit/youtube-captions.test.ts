@@ -118,6 +118,47 @@ describe('official caption provider', () => {
     expect(fetcher).toHaveBeenCalledTimes(2);
   });
 
+  it('selects the same track whatever the list order and prefers a manual regional variant', async () => {
+    for (const items of [[resource('auto', { trackKind: 'ASR', language: 'fr' }), resource('regional')],
+      [resource('regional'), resource('auto', { trackKind: 'ASR', language: 'fr' })]]) {
+      const { provider, fetcher } = setup(listed(...items), new Response(cueFile));
+      expect(await provider.acquire(target, {}, signal)).toMatchObject({ status: 'success',
+        selection: { reason: 'original_language', match: 'primary', actualLanguage: 'fr-CA' }, track: { captionType: 'manual' } });
+      expect(String(fetcher.mock.calls[1][0])).toContain('/regional?');
+    }
+  });
+
+  it('accepts a WebVTT download with descriptive headers and cue settings', async () => {
+    const body = 'WEBVTT\nKind: captions\nLanguage: fr-CA\n\n00:00:01.000 --> 00:00:02.000 align:start position:0%\n<i>Bonjour</i>';
+    const { provider } = setup(listed(resource()), new Response(body));
+    expect(await provider.acquire(target, {}, signal)).toMatchObject({ status: 'success',
+      track: { cues: [{ startMs: 1000, endMs: 2000, text: 'Bonjour' }] } });
+  });
+
+  it('honors an HTTP-date Retry-After cooldown until it expires', async () => {
+    let clock = 0;
+    const responses = [listed(resource()), Response.json({ error: { errors: [{ reason: 'rateLimitExceeded' }] } },
+      { status: 429, headers: { 'Retry-After': new Date(30_000).toUTCString() } }), listed(), listed()];
+    const fetcher = vi.fn<typeof fetch>(async () => responses.shift() ?? Promise.reject(new Error(privateDetail)));
+    const authorization = { currentToken: async () => token, expired: async () => {} };
+    const provider = new YoutubeCaptionProvider({ fetch: fetcher, authorization, now: () => clock, timeoutMs: 1000 });
+    expect(await provider.acquire(target, {}, signal)).toEqual({ status: 'rate_limited', retryAfterMs: 30_000 });
+    clock = 29_000;
+    expect(await provider.acquire(target, {}, signal)).toEqual({ status: 'rate_limited', retryAfterMs: 1000 });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    clock = 30_000;
+    expect(await provider.acquire(target, {}, signal)).toEqual({ status: 'no_captions' });
+    expect(fetcher).toHaveBeenCalledTimes(3);
+  });
+
+  it('reports quota exhaustion without inventing a retry delay', async () => {
+    const response = Response.json({ error: { errors: [{ reason: 'quotaExceeded' }] } }, { status: 403 });
+    const { provider, fetcher } = setup(response, listed());
+    expect(await provider.acquire(target, {}, signal)).toEqual({ status: 'quota_exhausted' });
+    expect(await provider.acquire(target, {}, signal)).toEqual({ status: 'no_captions' });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
   it('preserves a refusal or rate limit when its error body cannot be read', async () => {
     for (const [http, outcome] of [[403, { status: 'restricted' }], [429, { status: 'rate_limited', retryAfterMs: 2000 }]] as const) {
       const response = new Response(null, { status: http, headers: { 'Retry-After': '2' } });

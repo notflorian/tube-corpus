@@ -21,6 +21,8 @@ function cueText(lines: string[], format: TimedFormat): string {
   let text = lines.join('\n');
   check(text.trim() && !text.includes('-->'), 'cue', 'must have an unambiguous text block');
   if (format === 'vtt') {
+    // Class, italic, bold, underline and karaoke timestamp tags only style the enclosed text.
+    text = text.replace(/<\/?[ciub](?:\.[^\s<>.]+)*>|<(?:\d{2,}:)?[0-5]\d:[0-5]\d\.\d{3}>/gu, '');
     // Voice annotations name the speaker of the enclosed text.
     const voice = /^<v[ \t]+([^<>\n]+)>([^<>]+?)(?:<\/v>)?$/u.exec(text);
     if (voice && voice[1].trim() && voice[2].trim()) text = voice[1].trim() + ': ' + voice[2];
@@ -37,9 +39,10 @@ export function parseTimedText(format: TimedFormat, input: string): Cue[] {
   check(!text.includes('\u0000'), 'file', 'must contain text');
   const blocks = text.split(/\n(?:[ \t]*\n)+/);
   if (format === 'vtt') {
-    const header = blocks.shift() ?? '';
-    if (header.includes('\n')) throw new AmbiguousCaptionFile();
-    check(/^WEBVTT(?:[ \t][^\n]*)?$/.test(header) && !header.includes('-->'), 'header', 'must identify WebVTT');
+    const [signature, ...headers] = (blocks.shift() ?? '').split('\n');
+    check(/^WEBVTT(?:[ \t][^\n]*)?$/.test(signature) && !signature.includes('-->'), 'header', 'must identify WebVTT');
+    // Descriptive Kind and Language headers carry no timing; others, such as X-TIMESTAMP-MAP, can shift offsets.
+    if (headers.some(line => !/^(?:Kind|Language):[ \t]*[^\s:][^:]*$/.test(line))) throw new AmbiguousCaptionFile();
   }
   const cues: Cue[] = [];
   for (const block of blocks) {
@@ -55,7 +58,10 @@ export function parseTimedText(format: TimedFormat, input: string): Cue[] {
     }
     const timing = /^(\S+)[ \t]+-->[ \t]+(\S+)([ \t]+\S.*)?[ \t]*$/.exec(lines.shift() ?? '');
     check(timing, 'timing', 'must contain start and end timestamps');
-    if (timing[3]) throw new AmbiguousCaptionFile();
+    // Cue settings only position the text. Any other trailing token is unsupported.
+    if (timing[3] && (format === 'srt' || !/^(?:[ \t]+(?:vertical|line|position|size|align|region):\S+)+[ \t]*$/.test(timing[3]))) {
+      throw new AmbiguousCaptionFile();
+    }
     cues.push({ startMs: timestamp(timing[1], format), endMs: timestamp(timing[2], format), text: cueText(lines, format) });
   }
   return cues;

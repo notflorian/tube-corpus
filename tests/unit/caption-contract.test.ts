@@ -32,6 +32,36 @@ describe('deterministic caption selection', () => {
     expect(selectCaptionTrack([translated], null, { preferredLanguages: [] })).toEqual({ status: 'language_unavailable' });
   });
 
+  it('prefers manual regional variants over automatic exact tags outside an explicit request', () => {
+    const asr = { trackKey: 'a', language: 'en', captionType: 'asr', translated: false } as const;
+    const manual = { trackKey: 'b', language: 'en-US', captionType: 'manual', translated: false } as const;
+    const exactManual = { ...manual, trackKey: 'c', language: 'en' };
+    for (const tracks of [[asr, manual], [manual, asr]]) {
+      expect(selectCaptionTrack(tracks, 'en', {})).toMatchObject({
+        candidate: manual, selection: { reason: 'original_language', match: 'primary', actualLanguage: 'en-US' },
+      });
+      expect(selectCaptionTrack(tracks, null, { preferredLanguages: ['en'] })).toMatchObject({
+        candidate: manual, selection: { reason: 'preference', match: 'primary' },
+      });
+      expect(selectCaptionTrack(tracks, null, { requestedLanguage: 'en' })).toMatchObject({
+        candidate: asr, selection: { reason: 'requested', match: 'exact' },
+      });
+    }
+    expect(selectCaptionTrack([manual, exactManual, asr], 'en', {})).toMatchObject({
+      candidate: exactManual, selection: { match: 'exact' },
+    });
+  });
+
+  it('ranks untranslated tracks first and never reports a translation as the original language', () => {
+    const translated = { trackKey: 'a', language: 'fr', captionType: 'manual', translated: true } as const;
+    const original = { trackKey: 'b', language: 'fr', captionType: 'asr', translated: false } as const;
+    for (const tracks of [[translated, original], [original, translated]]) {
+      expect(selectCaptionTrack(tracks, 'fr', {})).toMatchObject({ candidate: original, selection: { reason: 'original_language' } });
+      expect(selectCaptionTrack(tracks, null, { requestedLanguage: 'fr' })).toMatchObject({ candidate: original });
+    }
+    expect(selectCaptionTrack([translated], 'fr', {})).toMatchObject({ candidate: translated, selection: { reason: 'preference' } });
+  });
+
   it('requires opt-in to select a different primary language after an explicit request', () => {
     expect(selectCaptionTrack(candidates, 'de', { requestedLanguage: 'sv' })).toEqual({ status: 'language_unavailable' });
     expect(selectCaptionTrack(candidates, 'de', { requestedLanguage: 'sv', allowFallback: true })).toMatchObject({

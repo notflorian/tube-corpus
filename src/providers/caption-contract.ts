@@ -69,8 +69,8 @@ export function selectCaptionTrack<T extends CaptionCandidate>(
     return { status: 'identity_mismatch' };
   }
 
-  const sorted = [...candidates].sort((a, b) => typeRank[a.captionType] - typeRank[b.captionType]
-    || (a.trackKey < b.trackKey ? -1 : 1));
+  const sorted = [...candidates].sort((a, b) => Number(a.translated) - Number(b.translated)
+    || typeRank[a.captionType] - typeRank[b.captionType] || (a.trackKey < b.trackKey ? -1 : 1));
 
   function selected(candidate: T, reason: CaptionSelection['reason'], match: CaptionSelection['match']): Selected<T> {
     return {
@@ -85,25 +85,31 @@ export function selectCaptionTrack<T extends CaptionCandidate>(
     };
   }
 
-  function matchLanguage(language: string, reason: CaptionSelection['reason']): Selected<T> | undefined {
-    const exact = sorted.find(track => track.language === language);
-    if (exact) return selected(exact, reason, 'exact');
-    const primary = language.split('-')[0];
-    const compatible = sorted.find(track => track.language.split('-')[0] === primary);
-    if (compatible) return selected(compatible, reason, 'primary');
+  const primaryOf = (language: string) => language.split('-')[0];
+
+  /** An explicit request ranks exact tags first. Other tiers treat every regional variant as equal priority. */
+  function matchLanguage(language: string, reason: CaptionSelection['reason'], pool: readonly T[]): Selected<T> | undefined {
+    const exact = pool.find(track => track.language === language);
+    if (reason === 'requested' && exact) return selected(exact, reason, 'exact');
+    const compatible = pool.filter(track => primaryOf(track.language) === primaryOf(language));
+    // The sort is stable, so the pool's track key order remains the final tie-breaker.
+    const choice = compatible.sort((a, b) => Number(a.translated) - Number(b.translated)
+      || typeRank[a.captionType] - typeRank[b.captionType]
+      || Number(b.language === language) - Number(a.language === language))[0];
+    if (choice) return selected(choice, reason, choice.language === language ? 'exact' : 'primary');
   }
 
   if (requestedLanguage !== undefined) {
-    const choice = matchLanguage(requestedLanguage, 'requested');
+    const choice = matchLanguage(requestedLanguage, 'requested', sorted);
     if (choice) return choice;
     if (!policy.allowFallback) return { status: 'language_unavailable' };
   }
   if (originalLanguage !== null && originalLanguage !== 'und') {
-    const choice = matchLanguage(originalLanguage, 'original_language');
+    const choice = matchLanguage(originalLanguage, 'original_language', sorted.filter(track => !track.translated));
     if (choice) return choice;
   }
   for (const language of preferredLanguages) {
-    const choice = matchLanguage(language, 'preference');
+    const choice = matchLanguage(language, 'preference', sorted);
     if (choice) return choice;
   }
   const original = sorted.find(track => !track.translated);
