@@ -45,6 +45,25 @@ describe('authorized local imports', () => {
     } });
   });
 
+  it('rejects an SRT cue whose unspaced timing line was merged into the previous cue', async () => {
+    const text = '1\n00:00:01,000 --> 00:00:02,000\nFirst.\n2\n00:00:02,000-->00:00:03,000\nSecond.';
+    expect(await acquire({ format: 'srt', metadata, text })).toEqual({ status: 'malformed' });
+  });
+
+  it.each([
+    ['outside the cue', '<00:00:03.000>'], ['decreasing', '<00:00:01.800>B <00:00:01.500>'],
+  ])('rejects WebVTT inline timestamps %s', async (_case, inline) => {
+    const text = 'WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nA ' + inline + 'C';
+    expect(await acquire({ format: 'vtt', metadata, text })).toEqual({ status: 'malformed' });
+  });
+
+  it('rejects a lone surrogate but keeps a valid surrogate pair', async () => {
+    expect(await acquire({ format: 'json', text: JSON.stringify({ ...metadata, cues: [{ ...cues[0], text: 'A' }] })
+      .replace('"A"', '"A\\uD800B"') })).toEqual({ status: 'malformed' });
+    expect(await acquire(fileJson({ cues: [{ ...cues[0], text: 'A\u{1F600}B' }] })))
+      .toMatchObject({ track: { cues: [{ text: 'A\u{1F600}B' }] } });
+  });
+
   it('recognizes WebVTT annotations, structural notes, identifiers and encoded text', async () => {
     const text = '\uFEFFWEBVTT\r\n\r\nNOTE annotation\r\nsecond line\r\n\r\ncue one\r\n01:02:03.456 --> 01:02:04.007\r\n<v Alice>Cafe\u0301\r\n&amp;amp; salut</v>\r\n';
     expect(await acquire({ format: 'vtt', metadata, text })).toMatchObject({ track: {

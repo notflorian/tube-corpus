@@ -47,9 +47,11 @@ export class CaptionTransport {
     signal.throwIfAborted();
     if (!response.ok) {
       let status: CaptionFailure['status'];
-      if (response.status === 429) {
-        // The headers are sufficient to pause, even if the body never arrives.
-        status = 'rate_limited';
+      // These statuses classify from headers alone, so a stalled error body cannot hide them.
+      const headerStatus = response.status === 401 ? 'auth_required' : response.status === 429 ? 'rate_limited'
+        : response.status === 408 || response.status >= 500 ? 'transient' : null;
+      if (headerStatus) {
+        status = headerStatus;
         void response.body?.cancel().catch(() => {});
       } else {
         let body: unknown;

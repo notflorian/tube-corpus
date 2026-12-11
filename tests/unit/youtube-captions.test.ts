@@ -169,6 +169,32 @@ describe('official caption provider', () => {
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
+  it('classifies 401 and Retry-After on 503 from headers when the error body stalls', async () => {
+    vi.useFakeTimers();
+    for (const [http, outcome] of [[401, { status: 'auth_required' }], [503, { status: 'transient', retryAfterMs: 60_000 }]] as const) {
+      const response = new Response(new ReadableStream(), { status: http, headers: { 'Retry-After': '60' } });
+      const { provider, fetcher, auth } = setup(response, listed());
+      const pending = provider.acquire(target, {}, signal);
+      await vi.advanceTimersByTimeAsync(1001);
+      expect(await pending).toEqual(outcome);
+      expect(auth.expired).toHaveBeenCalledTimes(http === 401 ? 1 : 0);
+      if (http === 503) {
+        expect(await provider.acquire(target, {}, signal)).toEqual(outcome);
+        expect(fetcher).toHaveBeenCalledTimes(1);
+      }
+    }
+  });
+
+  it('reports auth_required even when token cache eviction never settles', async () => {
+    vi.useFakeTimers();
+    const { provider, auth } = setup(Response.json({}, { status: 401 }));
+    auth.expired.mockImplementation(() => new Promise<void>(() => {}));
+    const pending = provider.acquire(target, {}, signal);
+    await vi.advanceTimersByTimeAsync(1001);
+    expect(await pending).toEqual({ status: 'auth_required' });
+    expect(auth.expired).toHaveBeenCalledWith(token);
+  });
+
   it('reports quota exhaustion without inventing a retry delay', async () => {
     const response = Response.json({ error: { errors: [{ reason: 'quotaExceeded' }] } }, { status: 403 });
     const { provider, fetcher } = setup(response, listed());

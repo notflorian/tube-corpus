@@ -18,10 +18,22 @@ function timestamp(value: string, format: TimedFormat): number {
   return milliseconds;
 }
 
-function webVttCueText(text: string): string {
+function webVttCueText(text: string, startMs: number, endMs: number): string {
   // Keep the text tokens separate so removing a tag cannot join fragments into a character reference.
-  const presentationTag = /^(?:<\/?[ciub](?:\.[^\s<>.]+)*>|<(?:\d{2,}:)?[0-5]\d:[0-5]\d\.\d{3}>)$/u;
-  const tokens = text.split(/(<[^<>\n]*>)/u).filter(token => token && !presentationTag.test(token));
+  const presentationTag = /^<\/?[ciub](?:\.[^\s<>.]+)*>$/u;
+  const inlineTimestamp = /^<((?:\d{2,}:)?[0-5]\d:[0-5]\d\.\d{3})>$/u;
+  let previousMs = startMs;
+  const tokens = text.split(/(<[^<>\n]*>)/u).filter(token => {
+    const inline = inlineTimestamp.exec(token);
+    if (inline) {
+      // Inline timestamps must increase strictly within the cue interval.
+      const ms = timestamp(inline[1], 'vtt');
+      check(ms > previousMs && ms < endMs, 'timing', 'WebVTT inline timestamps must increase within the cue');
+      previousMs = ms;
+      return false;
+    }
+    return token !== '' && !presentationTag.test(token);
+  });
   const voice = /^<v[ \t]+([^<>\n]+)>$/u.exec(tokens[0] ?? '');
   if (voice) {
     tokens.shift();
@@ -35,13 +47,15 @@ function webVttCueText(text: string): string {
   return speaker + ': ' + body;
 }
 
-function cueText(lines: string[], format: TimedFormat): string {
+function cueText(lines: string[], format: TimedFormat, startMs: number, endMs: number): string {
   const text = lines.join('\n');
+  // A timestamp-shaped arrow line signals a merged cue whatever its spacing; dialogue arrows stay accepted.
   const hasUnexpectedTiming = format === 'vtt'
     ? text.includes('-->')
-    : lines.some(line => /^[ \t]*\d+:[^\s:]+:\S+[ \t]+-->/.test(line));
+    : lines.some(line => /^[ \t]*\d+:[^\s:]+:\S+[ \t]+-->/.test(line)
+      || /\d+:\d+:\d+(?:[,.]\d+)?[ \t]*-->[ \t]*\d+:\d+:\d+/.test(line));
   check(text.trim() && !hasUnexpectedTiming, 'cue', 'must have an unambiguous text block');
-  if (format === 'vtt') return webVttCueText(text);
+  if (format === 'vtt') return webVttCueText(text, startMs, endMs);
   if (/<\/?[A-Za-z]|\{\\/u.test(text)) throw new AmbiguousCaptionFile();
   return text;
 }
@@ -83,7 +97,7 @@ export function parseTimedText(format: TimedFormat, input: string, language: str
     const startMs = timestamp(timing[1], format);
     const endMs = timestamp(timing[2], format);
     check(format !== 'vtt' || endMs > startMs, 'timing', 'WebVTT cue end must follow its start');
-    cues.push({ startMs, endMs, text: cueText(lines, format) });
+    cues.push({ startMs, endMs, text: cueText(lines, format, startMs, endMs) });
   }
   return cues;
 }

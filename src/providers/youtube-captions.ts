@@ -115,7 +115,8 @@ export class YoutubeCaptionProvider implements CaptionProvider {
       return { status: 'success', track, selection, evidence: 'serving_track_download' };
     } catch (error) {
       if (error instanceof CaptionRequestError && error.outcome.status === 'auth_required') {
-        try { await this.authorization.expired(token); } catch { /* Report only the authorization outcome. */ }
+        // Eviction is best-effort; a pending cache removal must not delay the authorization outcome.
+        this.authorization.expired(token).catch(() => {});
       }
       throw error;
     }

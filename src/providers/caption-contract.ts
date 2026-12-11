@@ -128,6 +128,8 @@ export function captionQualityFlags(candidate: CaptionCandidate, selection: Capt
 export function normalizeCaptionCues(raw: unknown, encoding: 'plain' | 'html'): Cue[] {
   return parseCues(raw).map(cue => {
     const decoded = encoding === 'html' ? decodeHTMLStrict(cue.text) : cue.text;
+    // A lone surrogate cannot round-trip through UTF-8 export.
+    check(!/\p{Cs}/u.test(decoded), 'cues.text', 'must be well-formed Unicode');
     const text = decoded.normalize('NFC').replace(/[\s\u0085]+/gu, ' ').trim();
     check(text.length > 0, 'cues.text', 'must contain text after normalization');
     return { ...cue, text };
