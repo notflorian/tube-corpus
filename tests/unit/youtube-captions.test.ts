@@ -186,13 +186,12 @@ describe('official caption provider', () => {
 
   it.each([[false, 'unavailable'], [true, 'ambiguous']] as const)(
     'classifies a 404 with a stalled body from its headers (download %s)', async (download, status) => {
+      // Frozen timers keep the acquisition deadline from firing, so waiting on the body would hang the test.
       vi.useFakeTimers();
       const cancel = vi.fn();
       const missing = new Response(new ReadableStream({ cancel }), { status: 404 });
       const { provider } = setup(...(download ? [listed(resource()), missing] : [missing]));
-      const pending = provider.acquire(target, {}, signal);
-      await vi.advanceTimersByTimeAsync(1001);
-      expect(await pending).toEqual({ status });
+      expect(await provider.acquire(target, {}, signal)).toEqual({ status });
       expect(cancel).toHaveBeenCalledOnce();
     });
 
