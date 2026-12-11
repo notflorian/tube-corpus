@@ -47,16 +47,17 @@ Before implementation:
 
 ## Repository map
 
-The repository is at its initial stage. The following is the intended layout,
-not a claim that these files already exist. Introduce components only when
-required by a feature, and keep this map aligned with the implementation.
+The following is the target layout; directories not yet present are planned.
+Introduce components only when required by a feature, and keep this map
+aligned with the implementation.
 
 ```text
 tube-corpus/
 ├── AGENTS.md
 ├── README.md
-├── manifest.json
 ├── package.json
+├── public/
+│   └── manifest.json
 ├── vite.config.ts
 ├── src/
 │   ├── background/
@@ -86,8 +87,8 @@ Do not add new top-level structure without a clear architectural reason.
 - YouTube Data API v3 for channel discovery and public video metadata.
 - Markdown UTF-8 exports, ISO 8601 publication dates, millisecond cue offsets.
 
-These are the planned foundations. Follow the actual package manifest and
-lockfile when available; do not invent installed versions or commands.
+Follow the actual package manifest and lockfile; do not invent installed
+versions or commands.
 
 Code, identifiers, comments, filenames, logs, API fields, documentation, and
 commit messages must be in English. GitHub issues, pull requests, comments,
@@ -246,11 +247,11 @@ Cover at least:
   cues, large exports, and explicit partial-export reports. Verify that
   canonical transcript lines contain no timestamp links.
 
-Once scripts are defined in `package.json`, run the relevant local gate
-(typically lint, typecheck, tests, build, and browser-level tests). Use the
-repository's actual package manager and documented command names. Do not
-claim a check passed if it was not run. Keep CI credential-free and make
-live tests opt-in, bounded, and explicitly authorized.
+Run the relevant local gate with npm: `npm run lint`, `npm run typecheck`,
+`npm test`, `npm run build`, and `npm run test:browser` (see
+`docs/development.md`). Do not claim a check passed if it was not run. Keep
+CI credential-free and make live tests opt-in, bounded, and explicitly
+authorized.
 
 Before finishing, inspect `git diff`, search changed files for secrets or
 private data, and verify documentation links.
