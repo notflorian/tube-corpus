@@ -91,8 +91,8 @@ export class LocalCaptionProvider implements CaptionProvider {
       if (selected.status !== 'selected') return selected;
 
       if (file.format === 'vtt' && metadata.textEncoding === 'plain') return { status: 'ambiguous' };
-      const encoding = file.format === 'vtt' ? 'html' : metadata.textEncoding ?? 'plain';
-      const raw = file.format === 'json' ? json?.cues : parseTimedText(file.format, file.text);
+      const encoding = file.format === 'vtt' ? 'plain' : metadata.textEncoding ?? 'plain';
+      const raw = file.format === 'json' ? json?.cues : parseTimedText(file.format, file.text, metadata.language);
       if (Array.isArray(raw) && raw.length === 0) return { status: 'incomplete' };
       const track = parseTranscriptTrack({
         ...metadata, originalLanguage, source: 'local_import', extractor: { name: 'local-' + file.format, version: '1' },

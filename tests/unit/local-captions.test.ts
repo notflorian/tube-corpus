@@ -38,6 +38,13 @@ describe('authorized local imports', () => {
     expect(result).toMatchObject({ track: { cues: [first, first, { ...first, startMs: 3723789 }] } });
   });
 
+  it('keeps a literal arrow in plain SRT dialogue', async () => {
+    const text = '1\n00:00:01,000 --> 00:00:02,000\nFollow A --> B.\n3:15 --> Break';
+    expect(await acquire({ format: 'srt', metadata, text })).toMatchObject({ status: 'success', track: {
+      cues: [{ startMs: 1000, endMs: 2000, text: 'Follow A --> B. 3:15 --> Break' }],
+    } });
+  });
+
   it('recognizes WebVTT annotations, structural notes, identifiers and encoded text', async () => {
     const text = '\uFEFFWEBVTT\r\n\r\nNOTE annotation\r\nsecond line\r\n\r\ncue one\r\n01:02:03.456 --> 01:02:04.007\r\n<v Alice>Cafe\u0301\r\n&amp;amp; salut</v>\r\n';
     expect(await acquire({ format: 'vtt', metadata, text })).toMatchObject({ track: {
@@ -46,11 +53,30 @@ describe('authorized local imports', () => {
   });
 
   it('accepts descriptive WebVTT headers, cue settings and styling tags without changing text or timing', async () => {
-    const text = 'WEBVTT\nKind: captions\nLanguage: fr\n\n00:00:01.000 --> 00:00:02.500 align:start position:0%\n'
+    const text = 'WEBVTT\nKind: captions\nLanguage: FR\n\n00:00:01.000 --> 00:00:02.500 align:start position:0%\n'
       + '<v Alice><i>Bon</i><00:00:01.500><c.colorE5E5E5> jour</c> &amp;amp; <b>salut</b></v>';
     expect(await acquire({ format: 'vtt', metadata, text })).toMatchObject({ track: {
       cues: [{ startMs: 1000, endMs: 2500, text: 'Alice: Bon jour &amp; salut' }],
     } });
+  });
+
+  it('keeps spoken WebVTT text after a whitespace-only line', async () => {
+    const text = 'WEBVTT\n\n00:01.000 --> 00:02.000\nFirst line.\n \t\nNOTE this is spoken dialogue.';
+    expect(await acquire({ format: 'vtt', metadata, text })).toMatchObject({ status: 'success', track: {
+      cues: [{ startMs: 1000, endMs: 2000, text: 'First line. NOTE this is spoken dialogue.' }],
+    } });
+  });
+
+  it('decodes WebVTT entities without combining text across tags or decoding twice', async () => {
+    const text = 'WEBVTT\n\n00:01.000 --> 00:02.000\n<v A&amp;B>&<b>amp;</b> &lt;b&gt; &amp;amp;</v>';
+    expect(await acquire({ format: 'vtt', metadata, text })).toMatchObject({ status: 'success', track: {
+      cues: [{ startMs: 1000, endMs: 2000, text: 'A&B: &amp; <b> &amp;' }],
+    } });
+  });
+
+  it('rejects a WebVTT language header that conflicts with the import declaration', async () => {
+    const text = 'WEBVTT\nLanguage: en\n\n00:01.000 --> 00:02.000\nHello.';
+    expect(await acquire({ format: 'vtt', metadata, text })).toEqual({ status: 'ambiguous' });
   });
 
   it('decodes entity-encoded SRT once and refuses plain-declared WebVTT', async () => {
@@ -110,8 +136,10 @@ describe('authorized local imports', () => {
     ['srt', '1\n00:00:00,100 --> 00:00:01,000 align:center\na', 'ambiguous'],
     ['vtt', 'WEBVTT\n\nNOTE private\n00:00.100 --> 00:01.000\na', 'malformed'],
     ['vtt', 'WEBVTT\n\n00:60.000 --> 01:00.000\na', 'malformed'],
+    ['vtt', 'WEBVTT\n\n00:01.000 --> 00:01.000\na', 'malformed'],
     ['vtt', 'WEBVTT\n\n00:00.001 --> 00:01.000\na\n00:01.123 --> 00:02.000\nb', 'malformed'],
     ['srt', '1\n00:00:00,01 --> 00:00:01,000\na', 'malformed'],
+    ['srt', '1\n00:00:01,000 --> 00:00:02,000\na\n2\n00:00:02,000 --> 00:00:03,000\nb', 'malformed'],
     ['srt', '1\n00:00:03,100 --> 00:00:01,000\na', 'malformed'],
     ['srt', '1\n00:00:01,100 --> 00:00:02,000\n<i>formatted</i>', 'ambiguous'],
   ] as const)('rejects unsupported or malformed %s %s', async (format, text, status) => {

@@ -11,7 +11,7 @@ function classify(status: number, body: unknown, download: boolean): CaptionFail
     ? list.filter(isRecord).map(item => item.reason) : []));
   if (status === 401) return 'auth_required';
   if (['quotaExceeded', 'dailyLimitExceeded', 'QUOTA_EXCEEDED'].some(reason => reasons.has(reason))) return 'quota_exhausted';
-  if (status === 429 || ['rateLimitExceeded', 'userRateLimitExceeded', 'RATE_LIMIT_EXCEEDED'].some(reason => reasons.has(reason))) return 'rate_limited';
+  if (['rateLimitExceeded', 'userRateLimitExceeded', 'RATE_LIMIT_EXCEEDED'].some(reason => reasons.has(reason))) return 'rate_limited';
   if (status === 403) return 'restricted';
   if (status === 404) return download ? 'ambiguous' : 'unavailable';
   if (reasons.has('couldNotConvert')) return 'incomplete';
@@ -46,10 +46,17 @@ export class CaptionTransport {
     }
     signal.throwIfAborted();
     if (!response.ok) {
-      let body: unknown;
-      try { body = await response.json(); } catch { /* Status still classifies non-JSON failures. */ }
-      signal.throwIfAborted();
-      const status = classify(response.status, body, download);
+      let status: CaptionFailure['status'];
+      if (response.status === 429) {
+        // The headers are sufficient to pause, even if the body never arrives.
+        status = 'rate_limited';
+        void response.body?.cancel().catch(() => {});
+      } else {
+        let body: unknown;
+        try { body = await response.json(); } catch { /* Status still classifies non-JSON failures. */ }
+        signal.throwIfAborted();
+        status = classify(response.status, body, download);
+      }
       const header = response.headers.get('Retry-After');
       const now = this.now();
       const until = header && /^\d+$/.test(header) ? now + Number(header) * 1000 : Date.parse(header ?? '');

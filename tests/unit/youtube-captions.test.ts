@@ -135,6 +135,12 @@ describe('official caption provider', () => {
       track: { cues: [{ startMs: 1000, endMs: 2000, text: 'Bonjour' }] } });
   });
 
+  it('rejects a WebVTT language header that conflicts with the listed track', async () => {
+    const body = 'WEBVTT\nLanguage: en\n\n00:01.000 --> 00:02.000\nHello.';
+    const { provider } = setup(listed(resource()), new Response(body));
+    expect(await provider.acquire(target, { requestedLanguage: 'fr-CA' }, signal)).toEqual({ status: 'ambiguous' });
+  });
+
   it('honors an HTTP-date Retry-After cooldown until it expires', async () => {
     let clock = 0;
     const responses = [listed(resource()), Response.json({ error: { errors: [{ reason: 'rateLimitExceeded' }] } },
@@ -149,6 +155,18 @@ describe('official caption provider', () => {
     clock = 30_000;
     expect(await provider.acquire(target, {}, signal)).toEqual({ status: 'no_captions' });
     expect(fetcher).toHaveBeenCalledTimes(3);
+  });
+
+  it('honors Retry-After from a 429 with a stalled body', async () => {
+    vi.useFakeTimers();
+    const response = new Response(new ReadableStream(), { status: 429, headers: { 'Retry-After': '60' } });
+    const { provider, fetcher } = setup(response, listed());
+    const pending = provider.acquire(target, {}, signal);
+    await vi.advanceTimersByTimeAsync(1001);
+    const outcome = { status: 'rate_limited', retryAfterMs: 60_000 };
+    expect(await pending).toEqual(outcome);
+    expect(await provider.acquire(target, {}, signal)).toEqual(outcome);
+    expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
   it('reports quota exhaustion without inventing a retry delay', async () => {

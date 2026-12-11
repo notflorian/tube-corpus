@@ -69,12 +69,14 @@ The timed-text parsers support UTF-8 BOM, multiline text and common line
 endings. Use plain SRT text and WebVTT cue text or a supported voice label.
 WebVTT files may also carry descriptive `Kind:` and `Language:` header lines,
 positioning cue settings (vertical, line, position, size, align, region) and
-class, italic, bold, underline and karaoke timestamp tags. These only affect
-presentation: the parser removes them and keeps the enclosed text and the cue
-timing unchanged. Other headers such as X-TIMESTAMP-MAP, STYLE and REGION
-blocks, ruby and language spans, SRT markup and SRT cue settings require
-review. Supply a losslessly converted authorized JSON file when the source
-uses features outside the supported subset.
+class, italic, bold, underline and karaoke timestamp tags. A `Language:`
+header must match the canonical language of the declared or listed track.
+The parser decodes WebVTT entities within each text token and removes
+presentation tags while keeping the enclosed text and cue timing. A WebVTT
+cue must end after it starts. Other headers such as X-TIMESTAMP-MAP, STYLE
+and REGION blocks, ruby and language spans, SRT markup and SRT cue settings
+require review. Supply a losslessly converted authorized JSON file when the
+source uses features outside the supported subset.
 
 ## Optional official provider verification
 

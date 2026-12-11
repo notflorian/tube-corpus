@@ -1,3 +1,4 @@
+import { decodeHTMLStrict } from 'entities';
 import type { Cue } from '../domain/cue';
 import { check } from '../domain/validation';
 
@@ -17,32 +18,49 @@ function timestamp(value: string, format: TimedFormat): number {
   return milliseconds;
 }
 
-function cueText(lines: string[], format: TimedFormat): string {
-  let text = lines.join('\n');
-  check(text.trim() && !text.includes('-->'), 'cue', 'must have an unambiguous text block');
-  if (format === 'vtt') {
-    // Class, italic, bold, underline and karaoke timestamp tags only style the enclosed text.
-    text = text.replace(/<\/?[ciub](?:\.[^\s<>.]+)*>|<(?:\d{2,}:)?[0-5]\d:[0-5]\d\.\d{3}>/gu, '');
-    // Voice annotations name the speaker of the enclosed text.
-    const voice = /^<v[ \t]+([^<>\n]+)>([^<>]+?)(?:<\/v>)?$/u.exec(text);
-    if (voice && voice[1].trim() && voice[2].trim()) text = voice[1].trim() + ': ' + voice[2];
-    else if (text.includes('<')) throw new AmbiguousCaptionFile();
-  } else if (/<\/?[A-Za-z]|\{\\/u.test(text)) {
-    throw new AmbiguousCaptionFile();
+function webVttCueText(text: string): string {
+  // Keep the text tokens separate so removing a tag cannot join fragments into a character reference.
+  const presentationTag = /^(?:<\/?[ciub](?:\.[^\s<>.]+)*>|<(?:\d{2,}:)?[0-5]\d:[0-5]\d\.\d{3}>)$/u;
+  const tokens = text.split(/(<[^<>\n]*>)/u).filter(token => token && !presentationTag.test(token));
+  const voice = /^<v[ \t]+([^<>\n]+)>$/u.exec(tokens[0] ?? '');
+  if (voice) {
+    tokens.shift();
+    if (tokens.at(-1) === '</v>') tokens.pop();
   }
+  if (tokens.some(token => token.includes('<'))) throw new AmbiguousCaptionFile();
+  const body = tokens.map(decodeHTMLStrict).join('');
+  if (!voice) return body;
+  const speaker = decodeHTMLStrict(voice[1]).trim();
+  if (!speaker || !body.trim()) throw new AmbiguousCaptionFile();
+  return speaker + ': ' + body;
+}
+
+function cueText(lines: string[], format: TimedFormat): string {
+  const text = lines.join('\n');
+  const hasUnexpectedTiming = format === 'vtt'
+    ? text.includes('-->')
+    : lines.some(line => /^[ \t]*\d+:[^\s:]+:\S+[ \t]+-->/.test(line));
+  check(text.trim() && !hasUnexpectedTiming, 'cue', 'must have an unambiguous text block');
+  if (format === 'vtt') return webVttCueText(text);
+  if (/<\/?[A-Za-z]|\{\\/u.test(text)) throw new AmbiguousCaptionFile();
   return text;
 }
 
-/** Parses cue boundaries and payloads. Normalization and offset validation follow at acquisition. */
-export function parseTimedText(format: TimedFormat, input: string): Cue[] {
+/** Parses cue boundaries and decodes WebVTT payload tokens before text normalization. */
+export function parseTimedText(format: TimedFormat, input: string, language: string): Cue[] {
   const text = input.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').replace(/\n+$/, '');
   check(!text.includes('\u0000'), 'file', 'must contain text');
-  const blocks = text.split(/\n(?:[ \t]*\n)+/);
+  const blocks = text.split(format === 'vtt' ? /\n{2,}/ : /\n(?:[ \t]*\n)+/);
   if (format === 'vtt') {
     const [signature, ...headers] = (blocks.shift() ?? '').split('\n');
     check(/^WEBVTT(?:[ \t][^\n]*)?$/.test(signature) && !signature.includes('-->'), 'header', 'must identify WebVTT');
-    // Descriptive Kind and Language headers carry no timing; others, such as X-TIMESTAMP-MAP, can shift offsets.
-    if (headers.some(line => !/^(?:Kind|Language):[ \t]*[^\s:][^:]*$/.test(line))) throw new AmbiguousCaptionFile();
+    // Unknown headers can affect interpretation, such as X-TIMESTAMP-MAP shifting cue offsets.
+    for (const line of headers) {
+      const header = /^(Kind|Language):[ \t]*([^\s:][^:]*)$/.exec(line);
+      if (!header || (header[1] === 'Language' && Intl.getCanonicalLocales(header[2].trim())[0] !== language)) {
+        throw new AmbiguousCaptionFile();
+      }
+    }
   }
   const cues: Cue[] = [];
   for (const block of blocks) {
@@ -62,7 +80,10 @@ export function parseTimedText(format: TimedFormat, input: string): Cue[] {
     if (timing[3] && (format === 'srt' || !/^(?:[ \t]+(?:vertical|line|position|size|align|region):\S+)+[ \t]*$/.test(timing[3]))) {
       throw new AmbiguousCaptionFile();
     }
-    cues.push({ startMs: timestamp(timing[1], format), endMs: timestamp(timing[2], format), text: cueText(lines, format) });
+    const startMs = timestamp(timing[1], format);
+    const endMs = timestamp(timing[2], format);
+    check(format !== 'vtt' || endMs > startMs, 'timing', 'WebVTT cue end must follow its start');
+    cues.push({ startMs, endMs, text: cueText(lines, format) });
   }
   return cues;
 }

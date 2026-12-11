@@ -103,14 +103,14 @@ export class YoutubeCaptionProvider implements CaptionProvider {
       }
       const { candidate, selection } = selected;
       const text = await this.transport.read(candidate.id, true, token, signal);
-      const raw = parseTimedText('vtt', text);
+      const raw = parseTimedText('vtt', text, candidate.language);
       if (!raw.length) return { status: 'incomplete' };
       const track = parseTranscriptTrack({
         videoId, trackKey: candidate.trackKey, language: candidate.language, originalLanguage: original === 'und' ? null : original,
         captionType: candidate.captionType, translated: false, complete: true, source: 'captions_api',
         extractor: { name: 'youtube-captions-v3', version: '1' }, extractedAt: new Date(this.now()).toISOString(),
         qualityFlags: captionQualityFlags(candidate, selection), sourceRevision: candidate.revision, hashes: { content: null, transcript: null, metadata: null },
-        cues: normalizeCaptionCues(raw, 'html'),
+        cues: normalizeCaptionCues(raw, 'plain'),
       });
       return { status: 'success', track, selection, evidence: 'serving_track_download' };
     } catch (error) {
