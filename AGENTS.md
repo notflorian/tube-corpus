@@ -30,15 +30,9 @@ Before changing code or documentation:
 
 ### Start a new feature or bugfix
 
-Before implementation, prepare a dedicated branch from updated `main`:
+Before implementation: 
 
-```bash
-git checkout main && git pull --ff-only && git switch -c codex/issue-<number>-<short-description>
-```
-
-- Replace the placeholders with the actual issue number and a concise English
-  kebab-case description. If no issue number is available, use
-  `codex/<short-description>`; never invent an issue number.
+- Prepare a dedicated branch from updated `main.
 - Check `git status --short` and the current branch first. Preserve local work;
   do not automatically stash, discard, or commit changes to run this sequence.
   If local changes or another worktree prevent safe preparation, report the
