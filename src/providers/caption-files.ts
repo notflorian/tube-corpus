@@ -74,8 +74,7 @@ function cueText(lines: string[], format: TimedFormat, startMs: number, endMs: n
     : lines.some((line, index) => {
       if (/^[ \t]*\d+:\d+:\d+(?:[,.]\d+)?[ \t]*-->[ \t]*\d+:\d+:\d+(?:[,.]\d+)?[ \t]*$/.test(line)) return true;
       if (/^[ \t]*\d+:[^\s:]+:\S+[ \t]+-->/.test(line)) return true;
-      return /^\d+$/.test(lines[index - 1]?.trim() ?? '')
-        && /^[ \t]*(?:[^\s:]+:){2}\S+[ \t]*-->/.test(line);
+      return /^\d+$/.test(lines[index - 1]?.trim() ?? '') && line.includes('-->');
     });
   check(text.trim() && !hasUnexpectedTiming, 'cue', 'must have an unambiguous text block');
   if (format === 'vtt') return webVttCueText(text, startMs, endMs);

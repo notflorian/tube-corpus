@@ -45,6 +45,12 @@ describe('authorized local imports', () => {
     } });
   });
 
+  it.each(['00:02,000 --> 00:03,000', '00.00.02,000 --> 00.00.03,000'])(
+    'rejects a merged SRT cue whose indexed timing line %s is malformed', async timing => {
+      const text = '1\n00:00:01,000 --> 00:00:02,000\nHello\n2\n' + timing + '\nWorld';
+      expect(await acquire({ format: 'srt', metadata, text })).toEqual({ status: 'malformed' });
+    });
+
   it.each(['00:00:02,000', '00:00:xx,000'])('rejects a merged SRT cue with unspaced timing starting at %s', async start => {
     const text = '1\n00:00:01,000 --> 00:00:02,000\nFirst.\n2\n' + start + '-->00:00:03,000\nSecond.';
     expect(await acquire({ format: 'srt', metadata, text })).toEqual({ status: 'malformed' });
