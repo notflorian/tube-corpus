@@ -10,7 +10,7 @@ no state lives in service-worker globals.
 | Record | Identity | Notes |
 | --- | --- | --- |
 | `Channel` | `channelId` | Name, optional `@handle`, canonical `https://www.youtube.com/channel/<id>` URL. |
-| `Video` | `videoId` | Channel snapshot, canonical watch URL, `availability`, and `metadata`. |
+| `Video` | `videoId` | Channel snapshot, canonical watch URL, `availability`, `metadata`, and optional `liveState` when evidenced. |
 | `TranscriptTrack` | `videoId` + `trackKey` | Actual caption language, original language, caption type, translation and completeness flags, source, extractor, timestamps, quality flags, source revision, hashes, and cues. |
 | `Job` | `jobId` | Channel, options, status, discovery checkpoint, timestamps, and sanitized error. |
 | `JobItem` | `jobId` + `videoId` | Per-video status, attempts, retry time, lease, fencing generation, track reference, and sanitized error. |
@@ -21,7 +21,9 @@ milliseconds, and `language` is a canonical BCP 47 tag or `und`. A
 description is either `{ status: 'available', text }`, where `text` may be
 empty, or `{ status: 'unavailable' }`. `metadata` is required for available
 videos and may be null otherwise. Storing a video without metadata keeps the
-last known metadata, so a video that becomes unavailable does not lose it.
+last known metadata. If a previously accessible video returns partial
+metadata after becoming unavailable or restricted, the store keeps the
+previously known fields that are now unknown.
 
 Cues store `startMs`, nullable `endMs`, and verbatim `text` in source order.
 Offsets are nonnegative safe integers. Start offsets never decrease, and an
@@ -81,8 +83,11 @@ over-matches; rely on the error code for behavior.
 ## Job runner contract
 
 - `createJob` requires the channel to be stored. `recordDiscoveryPage`
-  atomically upserts a page of videos, adds a `pending` item for each video
-  new to the job, and advances the cursor, completion flag, and revision.
+  atomically upserts a page of videos, adds items for videos new to the job,
+  and advances the cursor, completion flag, and revision. Available videos
+  start `pending`. Live or upcoming, unavailable, restricted, and malformed
+  entries start `deferred_live`, `unavailable`, `restricted`, and
+  `needs_review` respectively.
   Pass the cursor and revision used to request the page as `expectedCursor`
   and `expectedRevision`. New jobs start with a null cursor and revision
   zero. For older checkpoints, pass `job.discovery.revision ?? 0`. Use a
@@ -93,8 +98,14 @@ over-matches; rely on the error code for behavior.
   videos, both cursors, request revision, and completion flag. Any other
   page submitted against an outdated checkpoint fails with
   `stale_discovery`. Re-read the checkpoint to continue discovery. Existing
-  items are never reset. Start a new job for an incremental update after
-  discovery completes.
+  items are never reset. Consumed cursors on the checkpoint let the
+  [catalog](catalog.md) detect cycles after a restart.
+- `restartDiscovery` compares the expected cursor and revision, then clears
+  the cursor, consumed cursors, and replay fingerprint while incrementing the
+  revision. It works on an incomplete, nonterminal job and retains the prior
+  inventory and items. `getDiscoveryInventory` reads the job and its video
+  records in a single transaction. Use a new job for incremental discovery
+  after completion.
 - Job statuses follow `jobTransitions` in `src/domain/jobs.ts`. `finished`
   and `cancelled` are terminal. A job can finish only after discovery is
   complete, no item is `pending`, `running`, or `retryable_error`, and no

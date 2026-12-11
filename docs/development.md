@@ -22,6 +22,30 @@ npm run build
 profile. The tests use synthetic fixtures and require no Google login or
 YouTube access.
 
+## Test the catalog with synthetic data
+
+Use Node.js 24 LTS and npm from the repository root. The test harness
+supplies its own synthetic key, intercepts every API request, and creates a
+fresh database for each case.
+
+1. Run `npm ci`. Expect the dependencies from the lockfile to install.
+2. Run `npm test -- tests/unit/catalog-discovery.test.ts -t 'retains 123 unique videos'`.
+   The fixture resolves `@synthetic` and returns three pages. Expect one
+   passing test, 123 unique entries, two deferred live items, two unavailable
+   entries, and a complete revision 3 with a null continuation.
+3. Run `npm test -- tests/unit/catalog-discovery.test.ts -t 'resumes from the committed cursor'`.
+   The fixture interrupts the scan after 50 entries. Expect one passing test
+   and a resumed scan that requests `page-2` and `page-3` and completes
+   with 123 entries after reopening the database.
+4. Run `npm test -- tests/unit/catalog-discovery.test.ts -t 'imports an explicit Shorts URL'`.
+   Expect one passing test that imports
+   `https://www.youtube.com/shorts/CATALOG0002` and stores
+   `https://www.youtube.com/watch?v=CATALOG0002` without requesting uploads.
+
+Success means all three selected tests pass, including the checkpoint and
+stored URL assertions. The tests discard their in-memory databases on exit.
+See [catalog discovery](catalog.md) for the application integration contract.
+
 ## Load in Chrome
 
 1. In Chrome on macOS, open `chrome://extensions` in the profile where you
