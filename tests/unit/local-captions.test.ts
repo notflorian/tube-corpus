@@ -1,0 +1,104 @@
+import { describe, expect, it } from 'vitest';
+import { LocalCaptionProvider, type LocalCaptionFile } from '../../src/providers/local-captions';
+import { parseTranscriptTrack } from '../../src/domain/records';
+
+const video = { videoId: 'abc123DEF45' };
+const metadata = {
+  ...video, trackKey: 'local.demo', language: 'fr', captionType: 'manual', translated: false, complete: true,
+} as const;
+const cues = [{ startMs: 3723456, endMs: null, text: 'Alice : Cafe\u0301\n  &amp; salut !' }];
+const fileJson = (overrides: Record<string, unknown> = {}): LocalCaptionFile => ({
+  format: 'json', text: JSON.stringify({ ...metadata, cues, ...overrides }),
+});
+function acquire(file: LocalCaptionFile, signal = new AbortController().signal) {
+  return new LocalCaptionProvider(file, () => new Date('2026-01-01T00:00:00Z')).acquire(video, {}, signal);
+}
+
+describe('authorized local imports', () => {
+  it('preserves JSON millisecond offsets, unknown ends, and plain text by default', async () => {
+    const result = await acquire(fileJson({ captionType: 'unknown', language: 'und' }));
+    expect(result.status).toBe('success');
+    if (result.status !== 'success') throw new Error('Expected successful import');
+    expect(parseTranscriptTrack(result.track)).toEqual(result.track);
+    expect(result).toMatchObject({ evidence: 'authorized_import', track: {
+      videoId: video.videoId, language: 'und', captionType: 'unknown', trackKey: 'local.demo',
+      cues: [{ startMs: 3723456, endMs: null, text: 'Alice : Café &amp; salut !' }],
+    } });
+  });
+
+  it('decodes explicitly encoded JSON exactly once', async () => {
+    expect(await acquire(fileJson({ textEncoding: 'html', cues: [{ ...cues[0], text: '&amp;amp;' }] })))
+      .toMatchObject({ track: { cues: [{ text: '&amp;' }] } });
+  });
+
+  it('keeps multiline SRT, overlaps, repetitions and starts in a single rendered second', async () => {
+    const cue = '01:02:03,456 --> 01:02:05,000\r\nAlice : Cafe\u0301\r\n\t2 & 3 !';
+    const result = await acquire({ format: 'srt', metadata, text: '\uFEFF1\r\n' + cue + '\r\n\r\n2\r\n' + cue + '\r\n\r\n3\r\n' + cue.replace(',456', ',789') });
+    const first = { startMs: 3723456, endMs: 3725000, text: 'Alice : Café 2 & 3 !' };
+    expect(result).toMatchObject({ track: { cues: [first, first, { ...first, startMs: 3723789 }] } });
+  });
+
+  it('recognizes WebVTT annotations, structural notes, identifiers and encoded text', async () => {
+    const text = '\uFEFFWEBVTT\r\n\r\nNOTE annotation\r\nsecond line\r\n\r\ncue one\r\n01:02:03.456 --> 01:02:04.007\r\n<v Alice>Cafe\u0301\r\n&amp;amp; salut</v>\r\n';
+    expect(await acquire({ format: 'vtt', metadata, text })).toMatchObject({ track: {
+      cues: [{ startMs: 3723456, endMs: 3724007, text: 'Alice: Café &amp; salut' }],
+    } });
+  });
+
+  it.each([
+    [{ videoId: 'abc123DEF46' }, 'identity_mismatch'],
+    [{ trackKey: 'youtube:other' }, 'malformed'],
+    [{ complete: false }, 'incomplete'],
+    [{ complete: undefined }, 'ambiguous'],
+    [{ cues: [] }, 'incomplete'],
+    [{ language: '' }, 'malformed'],
+    [{ captionType: undefined }, 'malformed'],
+    [{ translated: null }, 'malformed'],
+    [{ translation: 'invented' }, 'ambiguous'],
+    [{ cues: [{ ...cues[0], stopMs: 50 }] }, 'ambiguous'],
+    [{ cues: [{ ...cues[0], endMs: 100 }] }, 'malformed'],
+    [{ cues: [{ ...cues[0], startMs: -1 }] }, 'malformed'],
+    [{ cues: [{ ...cues[0], startMs: 0.1 }] }, 'malformed'],
+    [{ cues: [{ ...cues[0], startMs: Number.MAX_SAFE_INTEGER + 1 }] }, 'malformed'],
+    [{ cues: [cues[0], { ...cues[0], startMs: 0 }] }, 'malformed'],
+  ] as const)('rejects invalid import %o', async (overrides, status) => {
+    expect(await acquire(fileJson(overrides))).toEqual({ status });
+  });
+
+  it('rejects conflicting original language declarations', async () => {
+    const file = fileJson({ originalLanguage: 'de' });
+    expect(await new LocalCaptionProvider(file).acquire({ ...video, metadata: { language: 'en' } }, {}, AbortSignal.timeout(1000)))
+      .toEqual({ status: 'ambiguous' });
+  });
+
+  it('checks independent track identity and never echoes conflicting data', async () => {
+    expect(await acquire({ ...fileJson(), expectedTrackKey: 'private value' })).toEqual({ status: 'identity_mismatch' });
+  });
+
+  it('rejects duplicate JSON members including escaped spellings', async () => {
+    const file = fileJson();
+    expect(await acquire({ ...file, text: file.text.replace('"text":', '"t\\u0065xt":"private","text":') })).toEqual({ status: 'ambiguous' });
+  });
+
+  it.each([
+    ['vtt', 'WEBVTT\n\n00:00.001 --> 00:01.000\n<v  >speech', 'ambiguous'],
+    ['srt', '1\n00:00:00,001 --> 00:00:01,000\n<i', 'ambiguous'],
+    ['vtt', 'WEBVTT\n\nSTYLE\n::cue {color:red}', 'ambiguous'],
+    ['vtt', 'WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00.000,MPEGTS:90', 'ambiguous'],
+    ['vtt', 'WEBVTT\n\nREGION\nid:a', 'ambiguous'],
+    ['vtt', 'WEBVTT\n\n00:00.100 --> 00:01.000 align:center\na', 'ambiguous'],
+    ['vtt', 'WEBVTT\n\n00:00.100 --> 00:01.000\n<c.loud>a</c>', 'ambiguous'],
+    ['vtt', 'WEBVTT\n\nNOTE private\n00:00.100 --> 00:01.000\na', 'malformed'],
+    ['vtt', 'WEBVTT\n\n00:60.000 --> 01:00.000\na', 'malformed'],
+    ['vtt', 'WEBVTT\n\n00:00.001 --> 00:01.000\na\n00:01.123 --> 00:02.000\nb', 'malformed'],
+    ['srt', '1\n00:00:00,01 --> 00:00:01,000\na', 'malformed'],
+    ['srt', '1\n00:00:03,100 --> 00:00:01,000\na', 'malformed'],
+    ['srt', '1\n00:00:01,100 --> 00:00:02,000\n<i>formatted</i>', 'ambiguous'],
+  ] as const)('rejects unsupported or malformed %s %s', async (format, text, status) => {
+    expect(await acquire({ metadata, format, text })).toEqual({ status });
+  });
+
+  it('honors cancellation before reading the file', async () => {
+    expect(await acquire(fileJson(), AbortSignal.abort())).toEqual({ status: 'cancelled' });
+  });
+});

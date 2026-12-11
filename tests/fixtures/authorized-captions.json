@@ -1,0 +1,12 @@
+{
+  "videoId": "EXAMPLE0001",
+  "trackKey": "local.demo",
+  "language": "fr",
+  "captionType": "manual",
+  "translated": false,
+  "complete": true,
+  "cues": [
+    {"startMs": 3723456, "endMs": 3723900, "text": "Alice : Cafe\u0301\n  42 !"},
+    {"startMs": 3723490, "endMs": null, "text": "Encore."}
+  ]
+}

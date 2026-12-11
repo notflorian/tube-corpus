@@ -1,0 +1,69 @@
+import { isRecord } from '../domain/validation';
+import type { CaptionFailure } from './caption-contract';
+
+export class CaptionRequestError extends Error {
+  constructor(readonly outcome: CaptionFailure) { super(outcome.status); }
+}
+
+function classify(status: number, body: unknown, download: boolean): CaptionFailure['status'] {
+  const error = isRecord(body) && isRecord(body.error) ? body.error : {};
+  const reasons = new Set([error.errors, error.details].flatMap(list => Array.isArray(list)
+    ? list.filter(isRecord).map(item => item.reason) : []));
+  if (status === 401) return 'auth_required';
+  if (['quotaExceeded', 'dailyLimitExceeded', 'QUOTA_EXCEEDED'].some(reason => reasons.has(reason))) return 'quota_exhausted';
+  if (status === 429 || ['rateLimitExceeded', 'userRateLimitExceeded', 'RATE_LIMIT_EXCEEDED'].some(reason => reasons.has(reason))) return 'rate_limited';
+  if (status === 403) return 'restricted';
+  if (status === 404) return download ? 'ambiguous' : 'unavailable';
+  if (reasons.has('couldNotConvert')) return 'incomplete';
+  if (status >= 500 || status === 408) return 'transient';
+  return 'malformed';
+}
+
+export class CaptionTransport {
+  private cooldown?: { until: number; status: CaptionFailure['status'] };
+
+  constructor(private readonly fetcher: typeof fetch, private readonly now: () => number) {}
+
+  async read(videoOrTrackId: string, download: boolean, token: string, signal: AbortSignal): Promise<string> {
+    signal.throwIfAborted();
+    if (this.cooldown && this.cooldown.until > this.now()) {
+      throw new CaptionRequestError({ status: this.cooldown.status, retryAfterMs: this.cooldown.until - this.now() });
+    }
+    const url = new URL('https://youtube.googleapis.com/youtube/v3/captions');
+    if (download) {
+      url.pathname += '/' + encodeURIComponent(videoOrTrackId);
+      url.searchParams.set('tfmt', 'vtt');
+    } else {
+      url.searchParams.set('videoId', videoOrTrackId);
+      url.searchParams.set('part', 'snippet');
+    }
+    let response: Response;
+    try {
+      response = await this.fetcher(url, { signal, redirect: 'error', credentials: 'omit', cache: 'no-store',
+        referrerPolicy: 'no-referrer', headers: { Authorization: 'Bearer ' + token } });
+    } catch {
+      throw new CaptionRequestError({ status: 'transient' });
+    }
+    signal.throwIfAborted();
+    if (!response.ok) {
+      let body: unknown;
+      try { body = await response.json(); } catch { /* Status still classifies non-JSON failures. */ }
+      signal.throwIfAborted();
+      const status = classify(response.status, body, download);
+      const header = response.headers.get('Retry-After');
+      const now = this.now();
+      const until = header && /^\d+$/.test(header) ? now + Number(header) * 1000 : Date.parse(header ?? '');
+      if (Number.isSafeInteger(until) && until >= now && ['quota_exhausted', 'rate_limited', 'transient'].includes(status)) {
+        if (until >= (this.cooldown?.until ?? 0)) this.cooldown = { until, status };
+        throw new CaptionRequestError({ status, retryAfterMs: until - now });
+      }
+      throw new CaptionRequestError({ status });
+    }
+    if (response.status !== 200 || response.headers.has('Content-Range')) throw new CaptionRequestError({ status: 'incomplete' });
+    if (response.url && response.url !== url.href) throw new CaptionRequestError({ status: 'identity_mismatch' });
+    let bytes: ArrayBuffer;
+    try { bytes = await response.arrayBuffer(); } catch { throw new CaptionRequestError({ status: 'transient' }); }
+    signal.throwIfAborted();
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  }
+}

@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Acquire one caption track · Tube Corpus</title>
+  </head>
+  <body>
+    <main>
+      <h1>Acquire one caption track</h1>
+      <p>Results are displayed in this tab until it is closed.</p>
+      <label>Video ID <input id="video" required maxlength="11" autocomplete="off"></label>
+      <section>
+        <h2>Authorized local file</h2>
+        <label>JSON cue file <input id="file" type="file" accept=".json,application/json"></label>
+        <button id="import" type="button">Import JSON</button>
+      </section>
+      <section>
+        <h2>Official YouTube captions</h2>
+        <p>Requires a locally configured OAuth client and permission to edit this video's captions.
+          One acquisition uses 50 quota units to list tracks and 200 to download a selected track.</p>
+        <button id="authorize" type="button">Authorize with Google</button>
+        <button id="download" type="button" disabled>Download one track</button>
+      </section>
+      <pre id="result" role="status" style="white-space: pre-wrap"></pre>
+    </main>
+    <script type="module" src="/src/dashboard/captions.ts"></script>
+  </body>
+</html>
