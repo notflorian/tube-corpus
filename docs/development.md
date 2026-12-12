@@ -90,7 +90,7 @@ an explicit failure. The synthetic result validates the local proof path.
 | Path | Feasibility and authorization |
 | --- | --- |
 | Official captions API | Applicable to videos where the operator has permission to edit captions. Download requires the documented OAuth scope and caption-edit permission. The API authorization is separate from the Chrome session and Premium subscription. [Google captions download reference](https://developers.google.com/youtube/data/reference/rest/v3/captions/download) |
-| Local import | Feasible for authorized caption files obtained by the operator. A future adapter must bind the file to the correct video and actual track language, including when those fields must come from explicit operator input. |
+| Local import | Feasible for authorized caption files obtained by the operator. The local adapter binds the file to an independently selected video ID and declared track information. See [caption providers](captions.md). |
 | Visible YouTube transcript panel | A candidate for individually authorized use. Live feasibility depends on validating video identity through navigation, detecting restrictions, and reliably determining caption language and completeness from visible information. The current proof uses a synthetic panel. |
 
 Static inspection of the supplied Copy Youtube Transcript 1.7.4 archive
@@ -104,7 +104,7 @@ synthetic panel to exercise the visible-data boundary.
 
 **Live Premium-session test — NOT RUN.** No specific video was authorized
 for a bounded live test. The delivered build exercises the synthetic proof
-and leaves live and batch transcript acquisition disabled.
+and supports separately configured, single-video OAuth acquisition. Batch acquisition remains outside this proof.
 
 A future bounded test requires explicit operator authorization for one
 video and the intended transcript use, an authenticated Chrome profile, and

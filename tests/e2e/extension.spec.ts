@@ -140,3 +140,57 @@ test('the content script answers after in-app navigation from the home page to a
   await page.evaluate(() => history.pushState(null, '', '/watch?v=EXAMPLE0001'));
   expect(await requestIdentity()).toEqual({ videoId: 'EXAMPLE0001' });
 });
+
+test('imports a local JSON track from the toolbar without Google authorization', async ({ dashboard }) => {
+  await dashboard.getByRole('link', { name: 'Acquire one caption track' }).click();
+  await dashboard.getByLabel('Video ID').fill('EXAMPLE0001');
+  await dashboard.getByLabel('JSON cue file').setInputFiles(resolve('tests/fixtures/authorized-captions.json'));
+  await dashboard.getByRole('button', { name: 'Import JSON' }).click();
+  const result = dashboard.getByRole('status');
+  await expect(result).toContainText('"status": "success"');
+  expect(JSON.parse(await result.innerText())).toMatchObject({
+    track: {
+      videoId: 'EXAMPLE0001', trackKey: 'local.demo', language: 'fr', complete: true,
+      cues: [
+        { startMs: 3723456, endMs: 3723900, text: 'Alice : Café 42 !' },
+        { startMs: 3723490, endMs: null, text: 'Encore.' },
+      ],
+    },
+  });
+});
+
+test('downloads one track through the built page using only intercepted Google requests', async ({ dashboard }) => {
+  await dashboard.addInitScript(() => {
+    Object.defineProperty(chrome, 'identity', { configurable: true, value: {
+      getAuthToken: async () => ({ token: 'synthetic-only' }),
+    } });
+  });
+  const calls: string[] = [];
+  await dashboard.route('https://youtube.googleapis.com/**', async route => {
+    const url = new URL(route.request().url());
+    calls.push(url.pathname);
+    if (url.pathname === '/youtube/v3/captions') {
+      await route.fulfill({ json: { kind: 'youtube#captionListResponse', items: [{
+        kind: 'youtube#caption', id: 'synthetic-track', snippet: {
+          videoId: 'EXAMPLE0001', language: 'fr', trackKind: 'standard', isDraft: false, status: 'serving',
+        },
+      }] } });
+    } else {
+      await route.fulfill({ contentType: 'application/octet-stream',
+        body: 'WEBVTT\n\n01:02:03.456 --> 01:02:04.000\nAlice : Salut !\n' });
+    }
+  });
+  await dashboard.getByRole('link', { name: 'Acquire one caption track' }).click();
+  await dashboard.getByLabel('Video ID').fill('EXAMPLE0001');
+  const download = dashboard.getByRole('button', { name: 'Download one track' });
+  await expect(download).toBeDisabled();
+  await dashboard.getByRole('button', { name: 'Authorize with Google' }).click();
+  await download.click();
+  const result = dashboard.getByRole('status');
+  await expect(result).toContainText('"status": "success"');
+  expect(JSON.parse(await result.innerText())).toMatchObject({
+    evidence: 'serving_track_download', track: { source: 'captions_api', language: 'fr',
+      cues: [{ startMs: 3723456, endMs: 3724000, text: 'Alice : Salut !' }] },
+  });
+  expect(calls).toEqual(['/youtube/v3/captions', '/youtube/v3/captions/synthetic-track']);
+});
