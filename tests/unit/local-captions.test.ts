@@ -47,7 +47,8 @@ describe('authorized local imports', () => {
 
   it.each(['\n2\n', '\n'])('rejects a merged SRT cue with malformed timing after %j', async separator => {
     for (const timing of ['00:02,000 --> 00:03,000', '00.00.02,000 --> 00.00.03,000', '00:00:xx,000-->00:00:03,000',
-      '00:xx,000 --> 00:03,000', 'xx:00:02,000 --> 00:00:03,000', '3:15 --> 3:20']) {
+      '00:xx,000 --> 00:03,000', 'xx:00:02,000 --> 00:00:03,000', '3:15 --> 3:20',
+      '00:00:02,000 --> 00:00:03,000 X1:0 X2:40 Y1:20 Y2:50']) {
       const text = '1\n00:00:01,000 --> 00:00:02,000\nHello' + separator + timing + '\nWorld';
       expect(await acquire({ format: 'srt', metadata, text }), timing).toEqual({ status: 'malformed' });
     }
@@ -109,6 +110,13 @@ describe('authorized local imports', () => {
     const text = 'WEBVTT\n\n00:01.000 --> 00:02.000\n<v A&amp;B>&<b>amp;</b> &lt;b&gt; &amp;amp;</v>';
     expect(await acquire({ format: 'vtt', metadata, text })).toMatchObject({ status: 'success', track: {
       cues: [{ startMs: 1000, endMs: 2000, text: 'A&B: &amp; <b> &amp;' }],
+    } });
+  });
+
+  it('keeps a classed WebVTT voice span that omits its end tag', async () => {
+    const text = 'WEBVTT\n\n00:01.000 --> 00:02.000\n<v.narrator Alice><b>Bonjour</b>';
+    expect(await acquire({ format: 'vtt', metadata, text })).toMatchObject({ status: 'success', track: {
+      cues: [{ startMs: 1000, endMs: 2000, text: 'Alice: Bonjour' }],
     } });
   });
 

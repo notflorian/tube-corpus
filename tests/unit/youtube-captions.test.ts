@@ -205,6 +205,18 @@ describe('official caption provider', () => {
     expect(await pending).toEqual({ status: 'restricted', retryAfterMs: 0 });
   });
 
+  it('keeps an elapsed HTTP-date Retry-After as a zero delay on a 403 whose body stalls', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(Date.parse('2025-01-01T00:00:01Z'));
+    const response = new Response(new ReadableStream(), { status: 403,
+      headers: { 'Retry-After': 'Wed, 01 Jan 2025 00:00:00 GMT' } });
+    const { fetcher, auth } = setup(response);
+    const provider = new YoutubeCaptionProvider({ fetch: fetcher, authorization: auth, now: () => Date.now(), timeoutMs: 1000 });
+    const pending = provider.acquire(target, {}, signal);
+    await vi.advanceTimersByTimeAsync(250);
+    expect(await pending).toEqual({ status: 'restricted', retryAfterMs: 0 });
+  });
+
   it('classifies 401 and Retry-After on 503 from headers when the error body stalls', async () => {
     vi.useFakeTimers();
     for (const [http, outcome] of [[401, { status: 'auth_required' }], [503, { status: 'transient', retryAfterMs: 60_000 }]] as const) {

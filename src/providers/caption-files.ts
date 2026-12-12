@@ -21,7 +21,7 @@ function timestamp(value: string, format: TimedFormat): number {
 function webVttCueText(text: string, startMs: number, endMs: number): string {
   // Keep the text tokens separate so removing a tag cannot join fragments into a character reference.
   const presentationTag = /^<([ciub])(?:\.[^\s<>.]+)*>$/u;
-  const voiceTag = /^<v[ \t]+([^<>\n]+)>$/u;
+  const voiceTag = /^<v(?:\.[^\s<>.]+)*[ \t]+([^<>\n]+)>$/u;
   const endTag = /^<\/([ciubv])>$/u;
   const inlineTimestamp = /^<((?:\d{2,}:)?[0-5]\d:[0-5]\d\.\d{3})>$/u;
   const openTags: string[] = [];
@@ -66,10 +66,13 @@ function webVttCueText(text: string, startMs: number, endMs: number): string {
   return speaker + ': ' + body;
 }
 
-// A whole line made of two timestamp-like values around an arrow is a cue boundary, even when
-// malformed. Such a line cannot be told apart from dialogue made only of a time range.
+// A whole line made of two timestamp-like values around an arrow, optionally followed by SRT
+// X1/X2/Y1/Y2 coordinates, is a cue boundary even when malformed. Such a line cannot be told
+// apart from dialogue made only of a time range.
 const timestampLike = String.raw`(?=[\w:.,]*\d)(?=[\w:.,]*[:.,])[\w:.,]+`;
-const srtTimingLike = new RegExp(String.raw`^[ \t]*${timestampLike}[ \t]*-->[ \t]*${timestampLike}[ \t]*$`);
+const srtCoordinates = String.raw`(?:[ \t]+[XY][12]:[\w.,-]+)*`;
+const srtTimingLike = new RegExp(
+  String.raw`^[ \t]*${timestampLike}[ \t]*-->[ \t]*${timestampLike}${srtCoordinates}[ \t]*$`, 'i');
 
 function cueText(lines: string[], format: TimedFormat, startMs: number, endMs: number): string {
   const text = lines.join('\n');

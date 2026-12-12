@@ -66,8 +66,8 @@ export class CaptionTransport {
       const header = response.headers.get('Retry-After');
       const receivedAt = this.now();
       const until = header && /^\d+$/.test(header) ? receivedAt + Number(header) * 1000 : Date.parse(header ?? '');
-      // Validate Retry-After when the headers arrive, so waiting for an error body cannot discard it.
-      const validUntil = Number.isSafeInteger(until) && until >= receivedAt;
+      // A well-formed Retry-After stays valid after its deadline passes; the remaining delay floors at zero.
+      const validUntil = Number.isSafeInteger(until);
       const failure = (status: CaptionFailure['status']): CaptionFailure => {
         if (validUntil && ['restricted', 'quota_exhausted', 'rate_limited', 'transient'].includes(status)) {
           if (until >= (this.cooldown?.until ?? 0)) this.cooldown = { until, status };
