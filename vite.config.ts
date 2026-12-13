@@ -5,6 +5,7 @@ export default defineConfig({
     rolldownOptions: {
       input: {
         dashboard: 'dashboard.html',
+        captions: 'captions.html',
         background: 'src/background/service-worker.ts',
         content: 'src/content/watch-page.ts',
       },
