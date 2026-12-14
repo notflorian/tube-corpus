@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Synthetic transcript panel · Tube Corpus</title>
+  </head>
+  <body>
+    <main>
+      <h1>Synthetic transcript panel</h1>
+      <p>Runs the visible transcript-panel adapter against a synthetic watch page built in this tab.
+        No YouTube page is opened, read or contacted.</p>
+      <p id="gate"></p>
+      <label for="scenario">Scenario</label>
+      <select id="scenario"></select>
+      <button id="run" type="button">Read synthetic panel</button>
+      <button id="cancel" type="button" disabled>Cancel</button>
+      <p>Interactions: <span id="interactions"></span></p>
+      <pre id="result" role="status" style="white-space: pre-wrap"></pre>
+    </main>
+    <script type="module" src="/src/dashboard/panel-demo.ts"></script>
+  </body>
+</html>

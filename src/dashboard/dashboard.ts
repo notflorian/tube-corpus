@@ -8,7 +8,7 @@ const template = document.querySelector<HTMLTemplateElement>('#synthetic-panel')
 
 const messages: Record<Exclude<AcquisitionResult['status'], 'success'>, string> = {
   unverified: 'Unverified session. Check the YouTube account or select the confirmed state to exercise the synthetic proof.',
-  'sign-in-required': 'Sign-in required. Sign in through YouTube in Chrome, then reassess the session.',
+  'sign-in-required': 'Sign-in required. Sign in to YouTube in this browser profile, then reassess the session.',
   restricted: 'Restricted access. Resolve the restriction through YouTube before reassessing.',
   'video-mismatch': 'Video identity mismatch.',
   'invalid-transcript': 'Invalid or empty transcript.',

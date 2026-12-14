@@ -36,7 +36,9 @@ export interface CaptionSelection {
 export interface CaptionFailure {
   status: 'no_captions' | 'language_unavailable' | 'auth_required' | 'consent_refused'
     | 'restricted' | 'rate_limited' | 'quota_exhausted' | 'transient' | 'timeout'
-    | 'cancelled' | 'malformed' | 'identity_mismatch' | 'incomplete' | 'ambiguous' | 'unavailable';
+    | 'cancelled' | 'malformed' | 'identity_mismatch' | 'incomplete' | 'ambiguous' | 'unavailable'
+    /** The provider's acquisition method is not enabled for live use; no source was contacted. */
+    | 'disabled';
   retryAfterMs?: number;
 }
 
@@ -44,7 +46,7 @@ export type CaptionResult = CaptionFailure | {
   status: 'success';
   track: TranscriptTrackInput;
   selection: CaptionSelection;
-  evidence: 'authorized_import' | 'serving_track_download';
+  evidence: 'authorized_import' | 'serving_track_download' | 'visible_panel_read';
 };
 
 export interface CaptionProvider {
