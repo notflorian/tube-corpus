@@ -5,6 +5,8 @@ selected video ID. Local JSON imports need no account, Google API access,
 or session confirmation. The official provider requires a separate OAuth
 grant and permission to edit the video's captions. Both return their result
 to the caller in memory. Closing the page discards the displayed result.
+The [visible transcript-panel adapter](transcript-panel.md) implements the
+same provider contract; its live use is disabled by a feasibility gate.
 
 ## How to test (happy path)
 
@@ -216,6 +218,11 @@ explicit-language fallback also generate storage-compatible quality flags.
 | transient, timeout | Record a retryable failure and apply the runner's bounded backoff. |
 | cancelled | Release the lease and preserve existing results. |
 | malformed, identity_mismatch, incomplete, ambiguous | Mark needs_review and preserve the last valid track. |
+| disabled | Pause and surface the provider's feasibility gate. The provider contacted no source; only a reviewed operator decision enables it. |
+
+A success reports its evidence: `authorized_import` for a local file,
+`serving_track_download` for the official API, and `visible_panel_read` for
+the [visible transcript panel](transcript-panel.md).
 
 The official provider reads `Retry-After` as non-negative integer seconds or
 as an HTTP-date in the IMF-fixdate, RFC 850 or asctime form. Dates are

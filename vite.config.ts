@@ -6,8 +6,8 @@ export default defineConfig({
       input: {
         dashboard: 'dashboard.html',
         captions: 'captions.html',
+        panel: 'panel.html',
         background: 'src/background/service-worker.ts',
-        content: 'src/content/watch-page.ts',
       },
       output: {
         entryFileNames: '[name].js',

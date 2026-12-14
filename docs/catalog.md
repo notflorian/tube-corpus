@@ -13,7 +13,7 @@ the `apiKey` option in `new YoutubeCatalog({ apiKey })`. Keep the key out
 of source files, snapshots, build-time variables, and logs. The caller
 supplies the key locally. The provider holds it in memory and sends it via
 `x-goog-api-key` to the fixed Google API origin. Requests omit browser
-credentials and reject redirects. Chrome sign-in, Premium, and caption
+credentials and reject redirects. Browser sign-in, Premium, and caption
 authorization are independent of this key.
 
 The current entry points are TypeScript APIs under `src/providers/`. The

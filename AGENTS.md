@@ -2,7 +2,7 @@
 
 ## Mission
 
-Build and maintain a reliable, local-first Chrome extension that collects
+Build and maintain a reliable, local-first Chromium extension that collects
 timestamped YouTube channel transcripts with complete video metadata and
 exports them as Markdown.
 
@@ -11,7 +11,8 @@ YouTube channel -> video catalog -> persistent job queue
                 -> authorized transcript acquisition -> IndexedDB -> Markdown
 ```
 
-The extension uses the user's existing Chrome session, including YouTube Premium
+Brave on macOS is the reference browser for local use and live validation.
+The extension uses the user's existing browser session, including YouTube Premium
 when available. It must not require a backend, an AI service, or disclosure of
 Google credentials. Preserve the distinction between a browser session,
 YouTube Data API authorization, and permission to acquire captions.
@@ -59,6 +60,7 @@ tube-corpus/
 ├── public/
 │   └── manifest.json
 ├── vite.config.ts
+├── vite.content.config.ts
 ├── src/
 │   ├── background/
 │   ├── content/
@@ -79,7 +81,7 @@ Do not add new top-level structure without a clear architectural reason.
 
 ## Technical baseline
 
-- Chrome Manifest V3, TypeScript in strict mode, Vite.
+- Chromium Manifest V3, TypeScript in strict mode, Vite.
 - IndexedDB for durable local state; use a small abstraction such as Dexie if
   justified.
 - Vitest for unit and integration tests; Playwright for browser-level tests.
@@ -190,7 +192,7 @@ YouTube or authentication state.
 
 ## Authentication and secrets
 
-Use the existing authenticated Chrome session. Google sign-in and MFA must
+Use the existing authenticated browser profile. Google sign-in and MFA must
 remain normal, user-controlled browser actions. Never request, intercept,
 export, or store Google passwords, MFA values, session cookies, or bearer
 tokens in application data.

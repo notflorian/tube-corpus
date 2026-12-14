@@ -58,9 +58,12 @@ See [catalog discovery](catalog.md) for the application integration contract.
    `chrome://extensions`, then reopen the dashboard.
 
 The dashboard opens without a backend, API key, or Google sign-in. The
-manifest registers a content script for YouTube watch pages. Its current
-boundary is limited to reporting the video identity from the current URL in
-response to an internal extension message.
+manifest registers a content script for YouTube pages. It reports the video
+identity from the current URL in response to an internal extension message.
+The transcript-panel reader runs against synthetic pages, and the
+dedicated-tab model uses mocked Chrome APIs in tests.
+`npm run build` bundles the content script in a separate pass because content
+scripts cannot load shared modules.
 
 ## Confirm a session and run the proof
 
@@ -68,7 +71,7 @@ To confirm your actual session, use YouTube in the same Chrome profile.
 If needed, sign in and complete MFA yourself through Google's normal
 browser flow. Check your Premium membership in YouTube's account settings,
 then select the corresponding state in the dashboard. The dashboard records
-your report for that open page and starts unverified when reopened. Chrome
+your report for that open page and starts unverified when reopened. The browser
 handles authentication and the extension performs no automated Premium check.
 
 | Preflight state | Operator action |
@@ -89,9 +92,9 @@ an explicit failure. The synthetic result validates the local proof path.
 
 | Path | Feasibility and authorization |
 | --- | --- |
-| Official captions API | Applicable to videos where the operator has permission to edit captions. Download requires the documented OAuth scope and caption-edit permission. The API authorization is separate from the Chrome session and Premium subscription. [Google captions download reference](https://developers.google.com/youtube/data/reference/rest/v3/captions/download) |
+| Official captions API | Applicable to videos where the operator has permission to edit captions. Download requires the documented OAuth scope and caption-edit permission. The API authorization is separate from the browser session and Premium subscription. [Google captions download reference](https://developers.google.com/youtube/data/reference/rest/v3/captions/download) |
 | Local import | Feasible for authorized caption files obtained by the operator. The local adapter binds the file to an independently selected video ID and declared track information. See [caption providers](captions.md). |
-| Visible YouTube transcript panel | A candidate for individually authorized use. Live feasibility depends on validating video identity through navigation, detecting restrictions, and reliably determining caption language and completeness from visible information. The current proof uses a synthetic panel. |
+| Visible YouTube transcript panel | A candidate for individually authorized use, implemented as a gated adapter. Live feasibility depends on validating video identity through navigation, detecting restrictions, and reliably determining caption language and completeness from visible information. Bounded observations are recorded below. The adapter stays disabled. See the [transcript-panel adapter](transcript-panel.md). |
 
 Static inspection of the supplied Copy Youtube Transcript 1.7.4 archive
 showed that it uses an MV3 worker and content scripts. It reads visible
@@ -102,9 +105,68 @@ synthetic panel to exercise the visible-data boundary.
 
 ## Live and batch validation
 
-**Live Premium-session test — NOT RUN.** No specific video was authorized
-for a bounded live test. The delivered build exercises the synthetic proof
-and supports separately configured, single-video OAuth acquisition. Batch acquisition remains outside this proof.
+**Transcript-panel feasibility gate — disabled, validation incomplete.**
+Live validation of the shipped build was **NOT RUN**. The observations
+below came from separate local validation builds.
+Those builds sometimes recorded indirect language and caption-type
+estimates as track metadata. The current provider records such estimates
+as diagnostic hints. Confirmation of the active track requires direct
+panel evidence, such as a cue language tag or an active track label.
+
+On 2026-12-13 the operator authorized one video for a local personal corpus.
+A separate local validation build in Chrome timed out with the original
+selectors. After recognizing the expanded segment view, repeated reads agreed
+on all cue texts and start times. The independent reference had different
+segmentation and wording. Agreement across reads cannot establish full
+source fidelity.
+
+The panel lacked a language tag and active track label. The visible player
+offered two automatic tracks. An initial comparison used a local reference.
+A later bounded run removed the reference input entirely. The reader waited
+for the CC menu to render and combined its choices with consistent language
+evidence across the cue text. The inferred language and type matched the
+reference-assisted result, with identical cues and offsets. The first
+synchronous attempt returned unknown metadata before the menu rendered.
+This is one observation, not an accuracy estimate. No private payloads or
+video identifiers are included here.
+
+A follow-up in Chrome covered three additional authorized regular videos.
+One returned `no_captions`. The English transcript matched the only English
+standard choice among four tracks. The French transcript matched both
+standard and automatic French choices. The experimental build recorded
+estimates of `en/manual` and `fr/unknown` with `inferred_track`. All 499 and
+139 displayed segments respectively matched the extracted text and start
+times in order.
+These comparisons cannot independently prove the active track or detect
+cues omitted from the visible panel.
+
+Three further foreground comparisons in Chrome on the same French video
+suggested `fr/automatic`, recorded at the time with `inferred_track`. At
+three native jumps the checked automatic caption ended on the first word
+of the selected cue.
+None of these runs confirmed standard samples at those points. Direct
+inspection showed overlapping wording on the two choices. All three runs
+preserved all 139 displayed texts and offsets and restored the paused
+position and CC off. This is timing evidence with no independent track ID.
+
+A later bounded Chrome run covered 15 authorized regular videos, including
+the three follow-up cases above. One had no captions. The other 14 yielded
+3,548 cues matching the rendered text and timestamps. The last row was
+visible after scrolling each panel. Two interviews initially produced
+`und/unknown` because both menus included `English (United States)
+(auto-generated)`. Recognizing that alternative in a separate validation
+build produced a `fr/automatic` estimate on both (564 and 563 cues). No
+independent reference was available for these videos.
+
+In Chrome, navigation to the channel returned `identity_mismatch`, a full
+video change returned `transient`, and early tab closure returned `cancelled`.
+Sign-in, restriction and rate-limit barriers were exercised synthetically.
+**Google Chrome Premium-session test — NOT RUN.** Chrome on macOS is the
+reference for this Chromium target. Active-track confirmation, independent
+completeness checks and live access barriers remain unverified. The remaining
+[feasibility checks](transcript-panel.md#feasibility-gate) and a reviewed
+source change connecting the collector and watch-page reader are required
+before activation.
 
 A future bounded test requires explicit operator authorization for one
 video and the intended transcript use, an authenticated Chrome profile, and
