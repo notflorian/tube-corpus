@@ -3,9 +3,9 @@ import { toStorageError } from './errors';
 export const databaseName = 'tube-corpus';
 
 /** Increase this and add a step to `upgrade` for every schema change; never edit a released step. */
-export const schemaVersion = 1;
+export const schemaVersion = 2;
 
-export type StoreName = 'channels' | 'videos' | 'tracks' | 'jobs' | 'jobItems';
+export type StoreName = 'channels' | 'videos' | 'tracks' | 'jobs' | 'jobItems' | 'scheduler';
 
 function upgrade(db: IDBDatabase, oldVersion: number): void {
   if (oldVersion < 1) {
@@ -26,6 +26,7 @@ function upgrade(db: IDBDatabase, oldVersion: number): void {
     jobItems.createIndex('byJobIdAndStatus', ['jobId', 'status']);
     jobItems.createIndex('byVideoId', 'videoId');
   }
+  if (oldVersion < 2) db.createObjectStore('scheduler');
 }
 
 /**

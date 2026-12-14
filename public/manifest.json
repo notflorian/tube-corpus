@@ -3,6 +3,7 @@
   "name": "Tube Corpus",
   "description": "Local transcript acquisition proof using synthetic fixtures.",
   "version": "0.1.0",
+  "permissions": ["alarms"],
   "action": {
     "default_title": "Open Tube Corpus"
   },

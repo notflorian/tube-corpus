@@ -23,6 +23,8 @@ Automated browser tests use Playwright Chromium.
   validation rules.
 - [Source records and durable storage](docs/storage.md) describes the domain
   records, IndexedDB schema, transactional guarantees, and lease contract.
+- [Sequential channel jobs](docs/jobs.md) covers recovery, incremental scans,
+  selective retries and the synthetic worker walkthrough.
 - [YouTube catalog discovery](docs/catalog.md) covers supported inputs, local
   API key configuration, durable pagination, and known coverage limits.
 - [Authorized caption providers](docs/captions.md) covers local imports, OAuth setup,

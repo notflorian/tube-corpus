@@ -77,8 +77,11 @@ invocation using the saved cursor.
 The provider makes one attempt per request. When Google supplies
 `Retry-After` on a quota, rate or service error, the same provider instance
 waits for the indicated time by rejecting early requests, and exposes the
-epoch time as `error.retryAt`. Honor that time when resuming with a new
-provider instance. API failures use fixed messages and codes based on the
+epoch time as `error.retryAt`. The provider records the HTTP status and
+deadline when headers arrive. A completed error body can refine the code.
+If the body stalls, a 429 still pauses the [job runner](jobs.md) and its
+deadline survives a restart. Standalone callers must honor that time when
+resuming with a new provider instance. API failures use fixed messages and codes based on the
 [API error reference](https://developers.google.com/youtube/data/reference/rest/v3/errors).
 
 ## Metadata and coverage

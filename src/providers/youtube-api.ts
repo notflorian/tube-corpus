@@ -63,10 +63,11 @@ export class YoutubeApi {
     const url = new URL(resource, 'https://www.googleapis.com/youtube/v3/');
     url.search = new URLSearchParams(params).toString();
 
+    let headerError: CatalogError | undefined;
     let stop: (error: CatalogError) => void = () => undefined;
     const interrupted = new Promise<never>((_, reject) => {
       stop = (error) => {
-        reject(error);
+        reject(headerError ?? error);
         controller.abort();
       };
     });
@@ -74,14 +75,16 @@ export class YoutubeApi {
     signal?.addEventListener('abort', cancel, { once: true });
     const timer = setTimeout(() => stop(new CatalogError('timeout')), this.timeoutMs);
     try {
-      return await Promise.race([this.request(resource, url, controller.signal), interrupted]);
+      const request = this.request(resource, url, controller.signal, error => { headerError = error; });
+      return await Promise.race([request, interrupted]);
     } finally {
       clearTimeout(timer);
       signal?.removeEventListener('abort', cancel);
     }
   }
 
-  private async request(resource: Resource, url: URL, signal: AbortSignal): Promise<{ items: unknown[]; nextPageToken: unknown }> {
+  private async request(resource: Resource, url: URL, signal: AbortSignal, onHeaders: (error: CatalogError) => void):
+    Promise<{ items: unknown[]; nextPageToken: unknown }> {
     let response: Response;
     try {
       response = await this.fetcher(url, {
@@ -96,21 +99,25 @@ export class YoutubeApi {
       throw new CatalogError('network');
     }
 
-    let body: unknown;
-    try {
-      body = await response.json();
-    } catch {
-      if (response.ok) throw new CatalogError('malformed_response');
-    }
-    if (!response.ok) {
+    const retryAt = retryTime(response.headers.get('Retry-After'), this.now());
+    const classify = (body?: unknown) => {
       const code = responseCode(resource, response.status, body);
-      const retryAt = retryTime(response.headers.get('Retry-After'), this.now());
       const error = new CatalogError(code, retryAt);
       if (!signal.aborted && retryAt !== null && (code === 'network' || code === 'rate_limited' || code === 'quota_exceeded')) {
         if (retryAt >= (this.retryAfter?.retryAt ?? 0)) this.retryAfter = error;
       }
-      throw error;
+      return error;
+    };
+    if (!response.ok) onHeaders(classify());
+    let body: unknown;
+    try {
+      body = !response.ok && response.body
+        ? await new Response(response.body.pipeThrough(new TransformStream(), { signal })).json()
+        : await response.json();
+    } catch {
+      if (response.ok) throw new CatalogError('malformed_response');
     }
+    if (!response.ok) throw classify(body);
     if (!isRecord(body) || !Array.isArray(body.items) || body.error !== undefined) {
       throw new CatalogError('malformed_response');
     }

@@ -83,6 +83,7 @@ export class CatalogDiscovery {
     try {
       job = await this.store.getJob(jobId);
       if (!job) throw new CatalogError('discovery_not_found');
+      if (job.options.provider) throw new CatalogError('discovery_closed');
       checkCancellation(signal);
       if (job.discovery.complete && !restart) return this.readResult(jobId, null);
       if (job.discovery.complete || job.status === 'finished' || job.status === 'cancelled') throw new CatalogError('discovery_closed');
@@ -116,26 +117,11 @@ export class CatalogDiscovery {
 
   private async scan(job: Job, { channel, uploadsPlaylistId }: ResolvedChannel, signal?: AbortSignal): Promise<DiscoveryResult> {
     let error: CatalogError | null = null;
-    const seen = new Set(job.discovery.previousCursors);
     try {
       for (let pages = 0; !job.discovery.complete; pages++) {
-        checkCancellation(signal);
         if (pages >= maxPagesPerRun) throw new CatalogError('pagination_limit');
-
-        const { cursor, revision = 0 } = job.discovery;
-        if (cursor !== null) seen.add(cursor);
-        const { videoIds, nextCursor } = await this.provider.listUploads(uploadsPlaylistId, cursor, signal);
-        if (nextCursor !== null && seen.has(nextCursor)) throw new CatalogError('repeated_page_token');
-
-        const videos = await this.provider.getVideos(channel, videoIds, signal);
-        checkCancellation(signal);
-        job = await this.store.recordDiscoveryPage(job.jobId, {
-          videos,
-          expectedCursor: cursor,
-          expectedRevision: revision,
-          cursor: nextCursor,
-          complete: nextCursor === null,
-        });
+        const page = await readCatalogPage(this.provider, job, { channel, uploadsPlaylistId }, signal);
+        job = await this.store.recordDiscoveryPage(job.jobId, page);
       }
     } catch (cause) {
       error = catalogFailure(cause);
@@ -151,4 +137,42 @@ export class CatalogDiscovery {
       return summarize(jobId, [], false, error ?? catalogFailure(cause));
     }
   }
+}
+
+/** One bounded page for both interactive scans and event-driven jobs. */
+export async function readCatalogPage(provider: CatalogProvider, job: Job,
+  { channel, uploadsPlaylistId }: ResolvedChannel, signal?: AbortSignal, known = new Set<string>(),
+  checkOwnership?: () => Promise<void>) {
+  if (checkOwnership) await checkOwnership();
+  checkCancellation(signal);
+  if (channel.channelId !== job.channelId) throw new CatalogError('identity_mismatch');
+  const { cursor, revision = 0, previousCursors = [] } = job.discovery;
+  const { videoIds, nextCursor } = await provider.listUploads(uploadsPlaylistId, cursor, signal);
+  checkCancellation(signal);
+  if (nextCursor !== null && (nextCursor === cursor || previousCursors.includes(nextCursor))) {
+    throw new CatalogError('repeated_page_token');
+  }
+  const ids = [...new Set(videoIds)];
+  const { limit } = job.options;
+  let total = known.size;
+  const selected = limit === undefined ? ids : ids.filter(id => {
+    if (known.has(id)) return true;
+    if (total >= limit) return false;
+    total++;
+    return true;
+  });
+  const limited = limit !== undefined && total >= limit
+    && (nextCursor !== null || selected.length < ids.length);
+  if (checkOwnership) await checkOwnership();
+  checkCancellation(signal);
+  const videos = await provider.getVideos(channel, selected, signal);
+  checkCancellation(signal);
+  const returned = new Set(videos.map(video => video.videoId));
+  if (selected.length !== videos.length || selected.some(id => !returned.has(id))) {
+    throw new CatalogError('identity_mismatch');
+  }
+  return {
+    videos, expectedCursor: cursor, expectedRevision: revision, cursor: nextCursor,
+    complete: !limited && nextCursor === null, limited,
+  };
 }

@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { copyFile, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { chromium, expect, test, type BrowserContext, type Page } from '@playwright/test';
@@ -37,10 +37,10 @@ test.afterEach(async () => {
   await rm(profileDir, { recursive: true, force: true });
 });
 
-async function launch(): Promise<{ context: BrowserContext; extensionId: string; page: Page }> {
+async function launch(path = extensionPath): Promise<{ context: BrowserContext; extensionId: string; page: Page }> {
   const context = await chromium.launchPersistentContext(profileDir, {
     channel: 'chromium',
-    args: [`--disable-extensions-except=${extensionPath}`, `--load-extension=${extensionPath}`],
+    args: [`--disable-extensions-except=${path}`, `--load-extension=${path}`],
   });
   const worker = context.serviceWorkers()[0] ?? await context.waitForEvent('serviceworker');
   const extensionId = new URL(worker.url()).hostname;
@@ -177,5 +177,127 @@ test('resumes catalog pagination after restarting Chromium with the same profile
     expect(resumed).toEqual({ complete: true, error: null, total: 123, pages: ['page-2', 'page-3'] });
   } finally {
     await second.context.close();
+  }
+});
+
+test('worker alarms advance without a dashboard and startup recovers a missing wake-up', async () => {
+  // Chromium may coalesce immediate one-shot alarms to one event per second.
+  test.setTimeout(45_000);
+  const poll = { timeout: 12_000 };
+  const demo = join(profileDir, 'demo');
+  await build({ mode: 'jobs-demo', logLevel: 'silent', build: { outDir: demo } });
+  await copyFile(join(extensionPath, 'content.js'), join(demo, 'content.js'));
+
+  function command(page: Page, action: string, jobId = 'first') {
+    return page.evaluate(message => chrome.runtime.sendMessage(message), {
+      type: 'jobs', action, jobId, channelId: channel.channelId,
+      options: { provider: 'synthetic', preferredLanguages: [], refreshCompleted: false },
+    });
+  }
+
+  const first = await launch(demo);
+  try {
+    await command(first.page, 'start');
+    await first.page.close();
+    const observer = await first.context.newPage();
+    await observer.goto(`chrome-extension://${first.extensionId}/captions.html`);
+    await observer.evaluate(storageBundle);
+    expect(await command(observer, 'progress')).toBeUndefined();
+    await expect.poll(() => observer.evaluate(async () => {
+      const store = await TubeCorpusStorage.openCorpusStore({ indexedDB });
+      const { job, items } = await store.snapshot('first');
+      store.close();
+      return { status: job.status, states: items.map(item => item.status) };
+    }), poll).toEqual({ status: 'auth_required', states: ['completed', 'pending', 'pending'] });
+
+    // Simulate eviction between durable resume and the alarm write.
+    await observer.evaluate(async () => {
+      const store = await TubeCorpusStorage.openCorpusStore({ indexedDB });
+      await chrome.alarms.clearAll();
+      await store.setJobStatus('first', 'running');
+      store.close();
+    });
+  } finally {
+    await first.context.close();
+  }
+
+  const second = await launch(demo);
+  try {
+    const { page } = second;
+    await expect.poll(() => command(page, 'progress'), poll).toMatchObject({
+      status: 'finished', counts: { completed: 3 },
+    });
+    await command(page, 'start', 'second');
+    await Promise.all([command(page, 'wake'), command(page, 'wake')]);
+    await expect.poll(() => command(page, 'progress', 'second'), poll).toMatchObject({
+      status: 'finished', discovered: 6, counts: { completed: 6 }, allSuccessful: true,
+    });
+    const results = await page.evaluate(async () => {
+      const store = await TubeCorpusStorage.openCorpusStore({ indexedDB });
+      const first = await store.getJobItem('first', 'DEMOVID0001');
+      const items = await store.listJobItems('second');
+      store.close();
+      return { attempts: first?.attempts, acquired: items.filter(item => item.completion).map(item => item.videoId) };
+    });
+    expect(results).toEqual({ attempts: 1, acquired: ['DEMOVID0004', 'DEMOVID0005', 'DEMOVID0006'] });
+  } finally {
+    await second.context.close();
+  }
+});
+
+test('the installed worker pauses for missing local inputs and settles only a video without a file', async () => {
+  const { context, page } = await launch();
+  try {
+    const jobId = 'local';
+    const videoId = 'EXAMPLE0001';
+    const missingId = 'EXAMPLE0002';
+    const laterId = 'EXAMPLE0003';
+    await page.evaluate(async ({ channel, entries, jobId }) => {
+      const store = await TubeCorpusStorage.openCorpusStore({ indexedDB });
+      await store.putChannel(channel);
+      await store.createJob({
+        jobId, channelId: channel.channelId, status: 'running',
+        options: { provider: 'local_import', preferredLanguages: [], refreshCompleted: false },
+      });
+      const work = await store.reserveStep('fixture', 60_000);
+      if (!('lease' in work)) throw new Error('Expected discovery');
+      await store.recordDiscoveryPage(jobId, {
+        videos: entries, expectedRevision: 0, expectedCursor: null, cursor: null, complete: true,
+      }, work.lease);
+      await store.setJobStatus(jobId, 'paused');
+      await store.releaseStep(work.lease);
+      store.close();
+    }, { channel, entries: [video(videoId), video(missingId), video(laterId)], jobId });
+    const command = (action: string) => page.evaluate(message => chrome.runtime.sendMessage(message),
+      { type: 'jobs', action, jobId });
+    await command('resume');
+    // An empty input map means the worker lost its inputs: the whole job pauses for the operator.
+    await expect.poll(() => command('progress')).toMatchObject({ status: 'auth_required', counts: { pending: 3 } });
+
+    await context.serviceWorkers()[0].evaluate(({ files, cues }) => {
+      const worker = self as unknown as { configureJobs(key: string, files: Record<string, string>): void };
+      self.fetch = async () => { throw new Error('Unexpected request'); };
+      worker.configureJobs('fixture-only', Object.fromEntries(files.map(videoId => [videoId, JSON.stringify({
+        videoId, trackKey: 'local.demo', language: 'fr', captionType: 'manual', translated: false, complete: true, cues,
+      })])));
+    }, { files: [videoId, laterId], cues: track(videoId).cues });
+    await command('resume');
+    // A partial map settles only the video without a file; the later authorized video still completes.
+    await expect.poll(() => command('progress')).toMatchObject({
+      status: 'finished', allSuccessful: false, counts: { completed: 2, needs_review: 1, pending: 0 },
+    });
+    const stored = await page.evaluate(async ids => {
+      const store = await TubeCorpusStorage.openCorpusStore({ indexedDB });
+      const tracks = await Promise.all(ids.map(id => store.getTrack(id, 'local.demo')));
+      const missing = await store.getJobItem('local', ids[1]);
+      store.close();
+      return { tracks, missing };
+    }, [videoId, missingId, laterId]);
+    expect(stored.tracks[0]).toMatchObject({ source: 'local_import', cues: track(videoId).cues });
+    expect(stored.tracks[1]).toBeUndefined();
+    expect(stored.tracks[2]).toMatchObject({ source: 'local_import' });
+    expect(stored.missing).toMatchObject({ status: 'needs_review', error: { code: 'local_input_missing' } });
+  } finally {
+    await context.close();
   }
 });

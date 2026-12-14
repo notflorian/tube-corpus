@@ -1,3 +1,5 @@
+import { isVideoId } from './identity';
+import type { TranscriptSource } from './records';
 import { isLanguageTag } from './language';
 import { check, isRecord, isSlug } from './validation';
 
@@ -26,6 +28,12 @@ export interface OperationalError {
 }
 
 export interface JobOptions {
+  /** Absent on legacy jobs and standalone catalog scans, which are never auto-run. */
+  provider?: TranscriptSource;
+  requestedLanguage?: string;
+  allowFallback?: boolean;
+  limit?: number;
+  refreshVideoIds?: string[];
   /** Ordered BCP 47 caption language preferences; empty means the original language. */
   preferredLanguages: string[];
   /** Acquire again videos that already have a complete transcript. */
@@ -37,7 +45,10 @@ export interface Job {
   channelId: string;
   options: JobOptions;
   status: JobStatus;
+  retryAt?: number;
   discovery: {
+    limited?: boolean;
+    failures?: number;
     cursor: string | null;
     complete: boolean;
     /** Checkpoints saved before revisions were introduced start at revision zero. */
@@ -54,6 +65,7 @@ export interface Job {
 
 export interface Lease {
   owner: string;
+  stepGeneration?: number;
   /** Epoch milliseconds after which the lease may be reclaimed. */
   expiresAt: number;
 }
@@ -69,11 +81,15 @@ export interface JobItem {
   videoId: string;
   status: JobItemStatus;
   attempts: number;
+  /** Settled transient failures since the last explicit retry, independent of claims. */
+  failures?: number;
   /** Epoch milliseconds before which the item is not eligible for another claim. */
   retryAt: number | null;
   lease: Lease | null;
   generation: number;
   trackKey: string | null;
+  /** Actual language when this job used an explicit language fallback. */
+  fallbackLanguage?: string;
   /** Receipt for the completed generation, if recorded by this version of the store. */
   completion?: { owner: string; resultFingerprint: string } | null;
   error: OperationalError | null;
@@ -210,5 +226,29 @@ export function parseJobOptions(value: unknown, field = 'options'): JobOptions {
     'must be unique canonical BCP 47 tags',
   );
   check(typeof refreshCompleted === 'boolean', `${field}.refreshCompleted`, 'must be a boolean');
-  return { preferredLanguages, refreshCompleted };
+  const options: JobOptions = { preferredLanguages, refreshCompleted };
+  const { provider, requestedLanguage, allowFallback, limit, refreshVideoIds } = value;
+  if (provider !== undefined) {
+    check(provider === 'local_import' || provider === 'captions_api' || provider === 'transcript_panel'
+      || provider === 'synthetic', field, 'must specify a known provider');
+    options.provider = provider;
+  }
+  if (requestedLanguage !== undefined) {
+    check(isLanguageTag(requestedLanguage) && requestedLanguage !== 'und', field, 'must request a known language');
+    options.requestedLanguage = requestedLanguage;
+  }
+  if (allowFallback !== undefined) {
+    check(typeof allowFallback === 'boolean', field, 'must specify a boolean fallback policy');
+    options.allowFallback = allowFallback;
+  }
+  if (limit !== undefined) {
+    check(typeof limit === 'number' && Number.isSafeInteger(limit) && limit > 0, field, 'must use a positive limit');
+    options.limit = limit;
+  }
+  if (refreshVideoIds !== undefined) {
+    check(!refreshCompleted && Array.isArray(refreshVideoIds) && [...refreshVideoIds].every(isVideoId),
+      field, 'must select valid video IDs for selective refresh');
+    options.refreshVideoIds = [...new Set<string>(refreshVideoIds)].sort();
+  }
+  return options;
 }
