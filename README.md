@@ -5,7 +5,11 @@ browsers. It collects timestamped YouTube transcripts with video metadata
 and exports them as Markdown. The
 current build opens a dashboard with a manual session preflight and a
 synthetic transcript proof, plus single-track acquisition from authorized files or
-an explicitly configured Google OAuth client. A visible transcript-panel
+an explicitly configured Google OAuth client. The internal
+[Markdown export API](docs/storage.md#hashes-and-local-export) validates one
+persisted video and selected track at a time. Try the
+[offline example](docs/development.md#inspect-a-canonical-export).
+Dashboard downloads and channel packaging are not included. A visible transcript-panel
 adapter runs against synthetic pages only. Its live use stays disabled until
 an operator authorizes and validates it.
 

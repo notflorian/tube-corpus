@@ -1,8 +1,8 @@
 import { decodeHTMLStrict } from 'entities';
-import { parseCues, type Cue } from '../domain/cue';
+import { collapseCaptionWhitespace, parseCues, type Cue } from '../domain/cue';
 import { isLanguageTag } from '../domain/language';
 import type { CaptionType, TranscriptTrackInput, Video, VideoMetadata } from '../domain/records';
-import { check } from '../domain/validation';
+import { check, isWellFormedUnicode } from '../domain/validation';
 
 export type CaptionVideo = Pick<Video, 'videoId'> & {
   metadata?: Pick<VideoMetadata, 'language'> & Partial<Pick<VideoMetadata, 'durationMs'>> | null;
@@ -135,13 +135,7 @@ export function captionQualityFlags(candidate: CaptionCandidate, selection: Capt
   return flags;
 }
 
-/**
- * Collapses caption whitespace to single spaces and trims it. Caption whitespace is the ECMAScript white space and
- * line terminator set plus NEL (U+0085), which the \s class omits.
- */
-export function collapseCaptionWhitespace(text: string): string {
-  return text.replace(/[\s\u0085]+/gu, ' ').trim();
-}
+export { collapseCaptionWhitespace } from '../domain/cue';
 
 /** Counts one unit of synchronous caption work and, after each batch, returns a pause that must be awaited. */
 export type Pace = () => Promise<void> | undefined;
@@ -172,7 +166,7 @@ export async function normalizeCaptionCues(raw: unknown, encoding: 'plain' | 'ht
       'cues', 'must lie within the known video duration');
     const decoded = encoding === 'html' ? decodeHTMLStrict(cue.text) : cue.text;
     // A lone surrogate cannot round-trip through UTF-8 export.
-    check(!/\p{Cs}/u.test(decoded), 'cues.text', 'must be well-formed Unicode');
+    check(isWellFormedUnicode(decoded), 'cues.text', 'must be well-formed Unicode');
     const text = collapseCaptionWhitespace(decoded.normalize('NFC'));
     check(text.length > 0, 'cues.text', 'must contain text after normalization');
     cues.push({ ...cue, text });

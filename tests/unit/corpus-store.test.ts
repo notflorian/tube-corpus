@@ -1,9 +1,9 @@
-import { IDBFactory, IDBObjectStore } from 'fake-indexeddb';
+import { IDBDatabase, IDBFactory, IDBObjectStore } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Claim } from '../../src/domain/jobs';
 import { openCorpusStore, type CorpusStore } from '../../src/storage/corpus-store';
 import { StorageError } from '../../src/storage/errors';
-import { schemaVersion } from '../../src/storage/schema';
+import { openDatabase, schemaVersion } from '../../src/storage/schema';
 import { channel, channelId, otherChannelId, track, video } from '../fixtures/records';
 
 const videoA = 'EXAMPLE0001';
@@ -93,10 +93,12 @@ describe('persistence and identity', () => {
     clock += 1_000;
     const second = await store.saveTranscriptResult(
       await store.claimItem(jobId, videoA, 'w', leaseMs),
-      track(videoA, { extractedAt: '2026-12-11T09:00:00Z' }),
+      track(videoA, { extractedAt: '2026-12-11T09:00:00Z', extractor: { name: 'tube-corpus', version: '2' } }),
     );
 
     expect(await store.listTracksByVideo(videoA)).toHaveLength(1);
+    expect(second.track.hashes).toEqual(first.track.hashes);
+    expect(second.track.extractor.version).toBe('2');
     expect(second.track.contentRevision).toBe(first.track.contentRevision);
     expect(second.track.updatedAt).toBe('2026-12-10T14:00:00Z');
     expect(second.track.extractedAt).toBe('2026-12-11T09:00:00Z');
@@ -326,17 +328,34 @@ describe('persistence and identity', () => {
     expect(await store.listJobItemsByVideo(videoB)).toHaveLength(1);
   });
 
-  it('keeps the last known metadata when a video later becomes unavailable', async () => {
-    await store.putVideo(video(videoA));
+  async function seedLegacyVideo(record: ReturnType<typeof video>) {
+    const db = await openDatabase(factory);
+    const tx = db.transaction('videos', 'readwrite');
+    tx.objectStore('videos').put(record);
+    db.close();
+    expect(await store.getVideo(record.videoId)).toEqual(record);
+  }
+
+  it.each([false, true])('keeps metadata when a video becomes unavailable (invalid legacy channel: %s)', async legacy => {
+    await seedJob([videoA]);
+    const saved = await store.saveTranscriptResult(await store.claimItem(jobId, videoA, 'w', leaseMs), track(videoA));
+    if (legacy) await seedLegacyVideo(video(videoA, { channel: { ...channel, name: 'Broken \ud800' } }));
     await store.putVideo(video(videoA, { availability: 'unavailable', metadata: null }));
     const stored = await store.getVideo(videoA);
     expect(stored?.availability).toBe('unavailable');
-    expect(stored?.metadata?.title).toBe('Same title for every fixture');
+    expect(stored?.metadata).toEqual(video(videoA).metadata);
+    expect((await store.exportMarkdown(videoA, 'default')).hashes).toEqual(saved.track.hashes);
   });
 
-  it('keeps known fields when a newly restricted video returns partial metadata', async () => {
+  it.each(['valid', 'title', 'description'])('keeps known fields on partial restricted refresh (legacy: %s)', async field => {
+    await seedJob([videoA]);
+    await store.saveTranscriptResult(await store.claimItem(jobId, videoA, 'w', leaseMs), track(videoA));
     const original = video(videoA);
-    await store.putVideo(original);
+    if (field !== 'valid') {
+      if (field === 'title') original.metadata!.title = 'Broken \ud800';
+      else original.metadata!.description = { status: 'available', text: 'Broken \ud800' };
+      await seedLegacyVideo(original);
+    }
     const metadata = {
       ...original.metadata!,
       title: 'Updated source title',
@@ -352,9 +371,17 @@ describe('persistence and identity', () => {
       metadata: { ...original.metadata, title: metadata.title },
     });
 
+    if (field === 'description') {
+      expect((await store.getTrack(videoA, 'default'))?.hashes.content).toBeNull();
+      await expectStorageError(store.exportMarkdown(videoA, 'default'), 'invalid_input');
+    } else {
+      expect((await store.exportMarkdown(videoA, 'default')).path).toBe(`youtube/${channelId}/2026-09-15_${videoA}.md`);
+    }
+
     const emptyDescription = { status: 'available', text: '' } as const;
     await store.putVideo({ ...restricted, metadata: { ...metadata, description: emptyDescription } });
     expect((await store.getVideo(videoA))?.metadata?.description).toEqual(emptyDescription);
+    expect((await store.exportMarkdown(videoA, 'default')).path).toBe(`youtube/${channelId}/2026-09-15_${videoA}.md`);
   });
 });
 
@@ -370,12 +397,13 @@ describe('transcript integrity', () => {
     // 1001 ms and 1999 ms render to the same second but remain separate cues.
     expect(stored?.cues.map((cue) => Math.floor(cue.startMs / 1000))).toEqual([0, 1, 1, 3]);
     expect(stored?.cues[1].endMs).toBeNull();
-    expect(stored?.hashes).toEqual({ content: null, transcript: null, metadata: null });
+    expect(stored?.hashes).toEqual((await store.exportMarkdown(videoA, 'default')).hashes);
+    expect(stored?.hashes.content).toMatch(/^sha256:[a-f0-9]{64}$/);
   });
 
   it('records a millisecond-only change as a new content revision', async () => {
     await seedJob([videoA]);
-    await store.saveTranscriptResult(await store.claimItem(jobId, videoA, 'w', leaseMs), track(videoA));
+    const initial = await store.saveTranscriptResult(await store.claimItem(jobId, videoA, 'w', leaseMs), track(videoA));
     await store.requeueItem(jobId, videoA);
     const cues = track(videoA).cues.map((cue, index) => (index === 1 ? { ...cue, startMs: 1_002 } : cue));
     const result = await store.saveTranscriptResult(
@@ -383,7 +411,8 @@ describe('transcript integrity', () => {
       track(videoA, { cues, extractedAt: '2026-12-11T09:00:00Z' }),
     );
     expect(result.track.contentRevision).toBe(2);
-    expect(result.track.updatedAt).toBe('2026-12-11T09:00:00Z');
+    expect(result.track.updatedAt).toBe(initial.track.updatedAt);
+    expect(result.track.hashes).toEqual(initial.track.hashes);
     expect(result.track.cues[1].startMs).toBe(1_002);
   });
 
@@ -504,6 +533,7 @@ describe('transactional integrity', () => {
     expect(result.trackWritten).toBe(true);
     expect(result.item.status).toBe('needs_review');
     expect((await store.getTrack(videoA, 'default'))?.complete).toBe(false);
+    await expectStorageError(store.exportMarkdown(videoA, 'default'), 'invalid_input');
   });
 
   it('treats a repeated result request with the same claim as a no-op', async () => {
@@ -560,7 +590,7 @@ describe('transactional integrity', () => {
       await store.claimItem(jobId, videoA, 'w', leaseMs),
       track(videoA, { extractedAt: '2026-01-01T00:00:00Z', cues: [{ text: 'Changed', startMs: 0, endMs: null }] }),
     );
-    expect(result.track).toMatchObject({ contentRevision: 2, updatedAt: '2026-12-10T14:00:00Z' });
+    expect(result.track).toMatchObject({ contentRevision: 2, updatedAt: '2026-12-10T14:00:00.001Z' });
   });
 
   it('orders content update timestamps within the same millisecond', async () => {
@@ -575,7 +605,7 @@ describe('transactional integrity', () => {
       await store.claimItem(jobId, videoA, 'w', leaseMs),
       track(videoA, { extractedAt: '2026-12-10T14:00:00.123001Z', cues: [{ text: 'Changed', startMs: 0, endMs: null }] }),
     );
-    expect(result.track).toMatchObject({ contentRevision: 2, updatedAt: latest });
+    expect(result.track).toMatchObject({ contentRevision: 2, updatedAt: '2026-12-10T14:00:00.124Z' });
   });
 
   it('maps a database from a newer schema to an actionable version error', async () => {
@@ -604,6 +634,21 @@ describe('transactional integrity', () => {
 });
 
 describe('leases and concurrency', () => {
+  it('binds reuse to the original claim and track selection across asynchronous validation', async () => {
+    await seedJob();
+    const saved = await store.saveTranscriptResult(await store.claimItem(jobId, videoA, 'w', leaseMs), track(videoA));
+    await store.requeueItem(jobId, videoA);
+    const claim = await store.claimItem(jobId, videoA, 'w', leaseMs);
+    const other = await store.claimItem(jobId, videoB, 'w', leaseMs);
+    await expectStorageError(store.reuseTrack(other, saved.track, false), 'identity_mismatch');
+    const pending = store.reuseTrack(claim, saved.track, false);
+    Object.assign(claim, other);
+    Object.assign(saved.track, { videoId: videoB, trackKey: 'other', contentRevision: 2 });
+    await pending;
+    expect(await store.getJobItem(jobId, videoB)).toMatchObject({ status: 'running', trackKey: null });
+    expect(await store.getJobItem(jobId, videoA)).toMatchObject({ status: 'completed', trackKey: 'default' });
+  });
+
   it('gives exactly one owner to concurrent claims on the same item', async () => {
     await seedJob([videoA]);
     const results = await Promise.allSettled(
@@ -830,5 +875,138 @@ describe('leases and concurrency', () => {
     const finished = await store.setJobStatus(jobId, 'finished');
     expect(finished.status).toBe('finished');
     await expectStorageError(store.setJobStatus(jobId, 'running'), 'illegal_transition');
+  });
+});
+
+describe('canonical export revisions', () => {
+  async function saveInitial() {
+    await seedJob([videoA]);
+    return (await store.saveTranscriptResult(await store.claimItem(jobId, videoA, 'w', leaseMs), track(videoA))).track;
+  }
+
+  async function refreshClaim() {
+    await store.requeueItem(jobId, videoA);
+    return store.claimItem(jobId, videoA, 'w', leaseMs);
+  }
+
+  it('invalidates metadata atomically, backfills on export and preserves canonical-equivalent refreshes', async () => {
+    const first = await saveInitial();
+    const next = video(videoA);
+    next.metadata!.description = { status: 'available', text: 'Café\n\nUpdated' };
+    clock += 5000;
+    await store.putVideo(next);
+    await reopen();
+    expect((await store.getTrack(videoA, 'default'))?.hashes.content).toBeNull();
+    const { hashes } = await store.exportMarkdown(videoA, 'default');
+    expect(hashes.transcript).toBe(first.hashes.transcript);
+    expect(hashes.metadata).not.toBe(first.hashes.metadata);
+    expect(hashes.content).not.toBe(first.hashes.content);
+    const changed = await store.getTrack(videoA, 'default');
+    expect(changed).toEqual({ ...first, hashes, updatedAt: new Date(clock).toISOString() });
+    clock += 5000;
+    next.metadata!.description.text = 'Cafe\u0301\r\n\r\nUpdated';
+    await store.putVideo(next);
+    const extra = await store.exportMarkdown(videoA, 'default', true);
+    expect(extra.hashes.content).not.toBe(hashes.content);
+    expect(await store.getTrack(videoA, 'default')).toEqual(changed);
+    const { track: refreshed } = await store.saveTranscriptResult(await refreshClaim(), track(videoA, {
+      extractedAt: new Date(clock).toISOString(), hashes: first.hashes, sourceRevision: 'version-two',
+    }));
+    expect(refreshed).toMatchObject({ hashes, updatedAt: changed!.updatedAt, contentRevision: 2, sourceRevision: 'version-two' });
+  });
+
+  it('invalidates an out-of-bounds chapter even if its rendered second is unchanged', async () => {
+    await saveInitial();
+    const next = video(videoA);
+    const chapter = { startMs: 5_250, title: 'End' };
+    next.metadata!.chapters = [chapter];
+    await store.putVideo(next);
+    await store.exportMarkdown(videoA, 'default');
+    const valid = await store.getTrack(videoA, 'default');
+    expect(valid?.hashes.content).toMatch(/^sha256:/);
+    chapter.startMs++;
+    await store.putVideo(next);
+    expect(await store.getTrack(videoA, 'default')).toEqual({
+      ...valid, hashes: { content: null, metadata: null, transcript: null },
+    });
+    await expectStorageError(store.exportMarkdown(videoA, 'default'), 'invalid_input');
+  });
+
+  it.each(['text', 'second', 'hour'])('updates only affected domains across a %s change', async change => {
+    await seedJob([videoA]);
+    const long = video(videoA);
+    long.metadata!.durationMs = null;
+    await store.putVideo(long);
+    const first = (await store.saveTranscriptResult(await store.claimItem(jobId, videoA, 'w', leaseMs), track(videoA))).track;
+    const { cues } = track(videoA);
+    if (change === 'text') cues[3].text = 'Changed.';
+    else cues[3].startMs = change === 'second' ? 4000 : 3_600_000;
+    const extractedAt = '2026-12-11T09:00:00Z';
+    const { track: second } = await store.saveTranscriptResult(await refreshClaim(), track(videoA, {
+      cues, extractedAt, hashes: first.hashes,
+    }));
+    expect(second.hashes.transcript).not.toBe(first.hashes.transcript);
+    expect(second.hashes.content).not.toBe(first.hashes.content);
+    expect(second.hashes.metadata === first.hashes.metadata).toBe(change !== 'hour');
+    expect(second).toMatchObject({ contentRevision: 2, updatedAt: extractedAt, cues });
+  });
+
+  it('keeps the previous complete record and claim on render or digest failure', async () => {
+    const first = await saveInitial();
+    const claim = await refreshClaim();
+    const bad = track(videoA, { cues: [{ startMs: 0, endMs: null, text: '\ud800' }] });
+    await expectStorageError(store.saveTranscriptResult(claim, bad), 'invalid_input');
+    const digest = crypto.subtle.digest.bind(crypto.subtle);
+    vi.spyOn(crypto.subtle, 'digest').mockImplementationOnce(digest).mockRejectedValueOnce(new Error('synthetic'));
+    await expectStorageError(store.saveTranscriptResult(claim, track(videoA)), 'transaction_failed');
+    expect(await store.getTrack(videoA, 'default')).toEqual(first);
+    expect((await store.getJobItem(jobId, videoA))?.status).toBe('running');
+    expect((await store.saveTranscriptResult(claim, track(videoA))).track).toEqual(first);
+  });
+
+  it('rejects a stale computation on metadata change but accepts a concurrent hash backfill', async () => {
+    const first = await saveInitial();
+    const claim = await refreshClaim();
+    const digest = crypto.subtle.digest.bind(crypto.subtle);
+    const next = video(videoA);
+    next.metadata!.title = 'New title';
+    vi.spyOn(crypto.subtle, 'digest').mockImplementationOnce(digest).mockImplementationOnce(async (...args) => {
+      await store.putVideo(next);
+      return digest(...args);
+    });
+    const incoming = track(videoA, { sourceRevision: 'replacement' });
+    await expectStorageError(store.saveTranscriptResult(claim, incoming), 'conflict');
+    expect(await store.getTrack(videoA, 'default')).toMatchObject({ cues: first.cues, sourceRevision: null });
+    expect((await store.getJobItem(jobId, videoA))?.status).toBe('running');
+    // A concurrent export updates only the derived cache. The same acquisition
+    // must commit without a second conflict or another provider call.
+    expect((await store.getTrack(videoA, 'default'))?.hashes.content).toBeNull();
+    vi.spyOn(crypto.subtle, 'digest').mockImplementationOnce(digest).mockImplementationOnce(async (...args) => {
+      await store.exportMarkdown(videoA, 'default');
+      return digest(...args);
+    });
+    const saved = await store.saveTranscriptResult(claim, incoming);
+    expect(saved.track).toMatchObject({ contentRevision: 2, sourceRevision: 'replacement' });
+    expect(saved.track.hashes.metadata).not.toBe(first.hashes.metadata);
+    expect(saved.track.hashes.transcript).toBe(first.hashes.transcript);
+
+    const refresh = await refreshClaim();
+    await store.putVideo(video(videoA));
+    expect((await store.getTrack(videoA, 'default'))?.hashes.content).toBeNull();
+    let pending: ReturnType<CorpusStore['saveTranscriptResult']> | undefined;
+    // Queue the refresh read immediately before the export write. IndexedDB
+    // then orders the overlapping transactions: refresh read, export write, refresh write.
+    const transaction = IDBDatabase.prototype.transaction;
+    const spy = vi.spyOn(IDBDatabase.prototype, 'transaction').mockImplementation(function (this: IDBDatabase, ...args) {
+      if (args[1] === 'readwrite') {
+        spy.mockRestore();
+        pending = store.saveTranscriptResult(refresh, track(videoA, { complete: false }));
+      }
+      return transaction.apply(this, args);
+    });
+    const exported = await store.exportMarkdown(videoA, 'default');
+    const preserved = await pending;
+    expect(preserved).toMatchObject({ trackWritten: false, track: { hashes: exported.hashes } });
+    expect(preserved?.track).toEqual(await store.getTrack(videoA, 'default'));
   });
 });

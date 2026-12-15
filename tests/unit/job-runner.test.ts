@@ -868,34 +868,56 @@ describe('inventory, reuse and content integrity', () => {
   });
 
   it('rejects reuse when a rescan shortens the video below a stored cue', async () => {
+    const { cues } = track(first);
+    cues[3].endMs = 5_200;
+    acquire.mockResolvedValueOnce(success(first, { cues }));
     await discover();
     await finish();
-    const original = await store.getTrack(first, 'default');
+    const original = (await store.getTrack(first, 'default'))!;
+    const shorter = video(first);
+    shorter.metadata!.durationMs = 5_200;
+    await store.putVideo(shorter);
+    expect(await store.getTrack(first, 'default')).toEqual(original);
+    shorter.metadata!.durationMs = 5_199;
+    await store.putVideo(shorter);
+    expect(await store.getTrack(first, 'default')).toEqual({
+      ...original, hashes: { content: null, metadata: null, transcript: null },
+    });
+    await expect(store.exportMarkdown(first, 'default')).rejects.toMatchObject({ code: 'invalid_input' });
     vi.spyOn(catalog, 'getVideos').mockResolvedValue([video(first, {
       metadata: { ...video(first).metadata!, durationMs: 3_000 },
     })]);
     await runner.start('shorter', channelId, options);
     expect(await finish('shorter')).toMatchObject({ allSuccessful: false, counts: { needs_review: 1 } });
     expect(calls()).toEqual([first]);
-    expect(await store.getTrack(first, 'default')).toEqual(original);
+    expect(await store.getTrack(first, 'default')).toEqual({
+      ...original, updatedAt: expect.any(String), hashes: { content: null, metadata: null, transcript: null },
+    });
+    await expect(store.exportMarkdown(first, 'default')).rejects.toMatchObject({ code: 'invalid_input' });
   });
 
-  it('preserves a complete track when language policy is incompatible or a refresh is incomplete', async () => {
+  it.each([
+    ['incomplete', { complete: false }],
+    ['malformed', { cues: [{ text: 'Broken \ud800', startMs: 0, endMs: null }] }],
+  ] satisfies [string, Partial<TranscriptTrackInput>][])('keeps the previous track and continues after refresh (%s)', async (status, changes) => {
     await discover();
     await finish();
     const original = await store.getTrack(first, 'default');
     await runner.start('other', channelId, { ...options, requestedLanguage: 'de', allowFallback: false });
     expect((await finish('other')).counts.needs_review).toBe(1);
     expect(acquire).toHaveBeenCalledTimes(1);
-    acquire.mockResolvedValueOnce(success(first, { complete: false }));
+    pages = [[first, second]];
+    acquire.mockResolvedValueOnce(success(first, changes));
     await runner.start('refresh', channelId, { ...options, refreshCompleted: true });
-    expect((await finish('refresh')).counts.needs_review).toBe(1);
+    expect((await finish('refresh')).counts).toMatchObject({ needs_review: 1, completed: 1 });
+    expect((await store.getJobItem('refresh', first))?.error?.code).toBe(status);
+    expect(calls()).toEqual([first, first, second]);
     expect(await store.getTrack(first, 'default')).toEqual(original);
   });
 });
 
 describe('storage and provider boundaries', () => {
-  it('upgrades a populated v1 store without auto-running legacy jobs and reuses a compatible track', async () => {
+  it('upgrades v1 without auto-running legacy jobs, isolates a malformed track and repairs it on refresh', async () => {
     store.close();
     db = new IDBFactory();
     const legacy = {
@@ -904,7 +926,9 @@ describe('storage and provider boundaries', () => {
       discovery: { cursor: 'old-page', complete: false },
       createdAt: new Date(clock).toISOString(), updatedAt: new Date(clock).toISOString(),
     };
-    const previous = { ...track(first), updatedAt: legacy.updatedAt, contentRevision: 7 };
+    const previous = { ...track(second), updatedAt: legacy.updatedAt, contentRevision: 7 };
+    const broken = { ...track(first), updatedAt: legacy.updatedAt, contentRevision: 4 };
+    broken.cues[0].text = 'Broken \ud800';
     await new Promise<void>((resolve, reject) => {
       const open = db.open('tube-corpus', 1);
       open.onupgradeneeded = () => {
@@ -912,10 +936,12 @@ describe('storage and provider boundaries', () => {
         database.createObjectStore('channels', { keyPath: 'channelId' }).put(channel);
         const videos = database.createObjectStore('videos', { keyPath: 'videoId' });
         videos.createIndex('byChannelId', 'channel.channelId');
+        videos.put(video(second));
         videos.put(video(first));
         const tracks = database.createObjectStore('tracks', { keyPath: ['videoId', 'trackKey'] });
         tracks.createIndex('byVideoId', 'videoId');
         tracks.put(previous);
+        tracks.put(broken);
         const jobs = database.createObjectStore('jobs', { keyPath: 'jobId' });
         jobs.createIndex('byChannelId', 'channelId');
         jobs.createIndex('byStatus', 'status');
@@ -925,7 +951,7 @@ describe('storage and provider boundaries', () => {
         items.createIndex('byJobIdAndStatus', ['jobId', 'status']);
         items.createIndex('byVideoId', 'videoId');
         items.put({
-          jobId: legacy.jobId, videoId: first, status: 'completed', attempts: 1, generation: 1,
+          jobId: legacy.jobId, videoId: second, status: 'completed', attempts: 1, generation: 1,
           lease: null, retryAt: null, error: null, trackKey: previous.trackKey, updatedAt: legacy.updatedAt,
         });
       };
@@ -936,11 +962,22 @@ describe('storage and provider boundaries', () => {
       };
     });
     await restart();
+    pages = [[first, second]];
     await discover();
-    expect((await finish()).counts.completed).toBe(1);
+    expect((await finish()).counts).toMatchObject({ completed: 1, needs_review: 1 });
     expect(acquire).not.toHaveBeenCalled();
+    expect(await store.getTrack(first, 'default')).toEqual(broken);
     expect(await store.getJob(legacy.jobId)).toEqual(legacy);
-    expect(await store.getTrack(first, 'default')).toEqual(previous);
+    const refreshed = await store.getTrack(second, 'default');
+    expect(refreshed).toEqual({ ...previous, hashes: (await store.exportMarkdown(second, 'default')).hashes });
+    expect(refreshed?.hashes.content).toMatch(/^sha256:[a-f0-9]{64}$/);
+
+    await runner.start('repair', channelId, { ...options, refreshVideoIds: [first] });
+    expect((await finish('repair')).allSuccessful).toBe(true);
+    expect(calls()).toEqual([first]);
+    const repaired = await store.getTrack(first, 'default');
+    expect(repaired).toMatchObject({ contentRevision: 5, cues: track(first).cues });
+    expect(repaired?.hashes).toEqual((await store.exportMarkdown(first, 'default')).hashes);
   });
 
   it('does not silently replace a completed track from another provider', async () => {
@@ -1253,4 +1290,72 @@ it.each(interruptions)('persists HTTP Retry-After across restart with %s', async
   expect(await runner.step()).toBe(deadline);
   expect(fetcher).toHaveBeenCalledTimes(1);
   expect(JSON.stringify(await store.snapshot(job))).not.toContain('fixture-only');
+});
+
+it('recomputes metadata on reuse without reacquisition or a new precise revision', async () => {
+  await discover();
+  await finish();
+  const previous = (await store.getTrack(first, 'default'))!;
+  clock += 10_000;
+  const changed = video(first);
+  changed.metadata!.title = 'Revised title';
+  vi.spyOn(catalog, 'getVideos').mockResolvedValue([changed]);
+  await runner.start('metadata', channelId, options);
+  expect((await finish('metadata')).allSuccessful).toBe(true);
+  const updated = (await store.getTrack(first, 'default'))!;
+  expect(updated.hashes.metadata).not.toBeNull();
+  expect(updated.hashes.metadata).not.toBe(previous.hashes.metadata);
+  expect(updated.hashes.content).not.toBe(previous.hashes.content);
+  expect(updated.hashes.transcript).toBe(previous.hashes.transcript);
+  expect(updated.contentRevision).toBe(previous.contentRevision);
+  expect(Date.parse(updated.updatedAt)).toBeGreaterThan(Date.parse(previous.updatedAt));
+  expect(calls()).toEqual([first]);
+});
+
+it('isolates malformed Unicode in new and refreshed videos without stalling their page', async () => {
+  await discover();
+  await finish();
+  const original = await store.getTrack(first, 'default');
+  const malformed = video(first);
+  malformed.metadata!.description = { status: 'available', text: 'Broken \ud83d' };
+  const brokenTitle = video(second);
+  brokenTitle.metadata!.title = 'Title \ud83d';
+  const healthy = video(id(3));
+  healthy.metadata!.title = 'Healthy \u{1f600}';
+  pages = [[first, second, id(3)]];
+  vi.spyOn(catalog, 'getVideos').mockResolvedValue([malformed, brokenTitle, healthy]);
+  await runner.start('mixed', channelId, { ...options, refreshCompleted: true });
+  await runner.step();
+  expect(await runner.progress('mixed')).toMatchObject({
+    discoveryComplete: true, discovered: 3, counts: { needs_review: 2, pending: 1 },
+  });
+  expect(await finish('mixed')).toMatchObject({ status: 'finished', counts: { needs_review: 2, completed: 1 } });
+  expect(calls()).toEqual([first, id(3)]);
+  expect(await store.getTrack(first, 'default')).toEqual(original);
+  expect((await store.getVideo(first))?.metadata).toEqual(video(first).metadata);
+  expect(await store.getVideo(second)).toMatchObject({ availability: 'metadata_error', metadata: null });
+});
+
+it('settles a legacy item with invalid text before acquisition and permits a corrected rescan', async () => {
+  await discover();
+  const bad = video(first);
+  bad.channel = { ...channel, name: 'Broken \udc00' };
+  await expect(store.putVideo(bad)).rejects.toMatchObject({ code: 'invalid_input' });
+  await new Promise<void>((resolve, reject) => {
+    const open = db.open('tube-corpus');
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const tx = open.result.transaction('videos', 'readwrite');
+      tx.objectStore('videos').put(bad);
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(tx.error);
+      open.result.close();
+    };
+  });
+  await restart();
+  expect((await finish()).counts.needs_review).toBe(1);
+  expect(acquire).not.toHaveBeenCalled();
+  await runner.start('corrected', channelId, options);
+  expect((await finish('corrected')).allSuccessful).toBe(true);
+  expect(calls()).toEqual([first]);
 });

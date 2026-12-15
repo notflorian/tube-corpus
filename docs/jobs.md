@@ -72,10 +72,14 @@ translation and caption type with the current video language and job policy.
 Preferences are ranking hints. A strict language request can exclude a
 track. A fallback records the actual language on the job item. If complete
 tracks exist but none qualify, report `needs_review` and require explicit
-refresh. Reuse verifies the track revision and stores its key without
-rewriting it. Only a new acquisition creates a completion receipt. Refresh
+refresh. Reuse verifies the track revision and validates the serialized
+document against current metadata. It stores the key and backfills missing
+[canonical hashes](storage.md#hashes-and-local-export) without changing cues
+or incrementing the precise revision. Only a new acquisition creates a completion receipt. Refresh
 uses the same validation, atomic checkpoint and precise revisions as an
-initial save. Canonical hashes remain the renderer's responsibility.
+initial save. A canonical validation failure on reuse, acquisition or
+refresh marks just that item `needs_review` with code `malformed` and
+preserves the previous complete track. Other eligible videos continue.
 
 Startup, installation, extension action, commands and one-shot alarms drive
 recovery. The worker arms a recovery alarm before work and replaces it with

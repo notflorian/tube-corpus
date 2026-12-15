@@ -2,7 +2,7 @@ import { isChannelId } from '../domain/identity';
 import {
   isOpaqueId, parseJobOptions, type Claim, type Job, type JobItemStatus, type JobOptions,
 } from '../domain/jobs';
-import { parseTranscriptTrack, type TranscriptSource, type TranscriptTrackInput, type Video } from '../domain/records';
+import { fitsVideo, hasWellFormedVideoText, parseTranscriptTrack, type TranscriptSource, type Video } from '../domain/records';
 import { check } from '../domain/validation';
 import { readCatalogPage } from '../providers/catalog-discovery';
 import { CatalogError } from '../providers/catalog-error';
@@ -224,14 +224,22 @@ export class JobRunner {
       return this.failure(claim, step, failures, { status: 'identity_mismatch' });
     }
     if (video.availability !== 'available') return this.store.recordItemOutcome(claim, catalogOutcome(video.availability));
+    // A legacy job may have admitted malformed text before canonical validation existed.
+    if (!hasWellFormedVideoText(video)) return this.store.recordItemOutcome(claim, catalogOutcome('metadata_error'));
     const { provider, refreshCompleted, refreshVideoIds, requestedLanguage, allowFallback, preferredLanguages } = job.options;
     const policy = { requestedLanguage, allowFallback, preferredLanguages };
+    const handleInvalidTrack = (cause: unknown) => {
+      if (!(cause instanceof StorageError && cause.code === 'invalid_input')) throw cause;
+      return this.failure(claim, step, failures, { status: 'malformed' });
+    };
     if (!refreshCompleted && !refreshVideoIds?.includes(videoId)) {
       const tracks = (await this.store.listTracksByVideo(videoId)).filter(track => track.complete);
       if (tracks.length) {
         const compatible = tracks.filter(track => track.source === provider && fitsVideo(track, video));
         const choice = selectCaptionTrack(compatible, video.metadata?.language ?? null, policy);
-        if (choice.status === 'selected') return this.store.reuseTrack(claim, choice.candidate, choice.selection.fallback);
+        if (choice.status === 'selected') {
+          return this.store.reuseTrack(claim, choice.candidate, choice.selection.fallback).catch(handleInvalidTrack);
+        }
         return this.store.recordItemOutcome(claim, { status: 'needs_review', retryAt: null, error: error('incompatible_track') });
       }
     }
@@ -261,7 +269,8 @@ export class JobRunner {
     }
     const track = validatedTrack(result, video, job.options);
     if (!track) return this.failure(claim, step, failures, { status: 'malformed' });
-    return this.store.saveTranscriptResult(claim, track, requestedLanguage !== undefined && requestedLanguage !== track.language);
+    return this.store.saveTranscriptResult(claim, track, requestedLanguage !== undefined && requestedLanguage !== track.language)
+      .catch(handleInvalidTrack);
   }
 
   private captionDeadline({ status, retryAfterMs }: CaptionFailure, adapter: CaptionProvider) {
@@ -297,11 +306,6 @@ export class JobRunner {
 
 function stale(cause: unknown) {
   return cause instanceof StorageError && (cause.code === 'stale_claim' || cause.code === 'lease_expired');
-}
-
-function fitsVideo(track: TranscriptTrackInput, video: Video) {
-  const duration = video.metadata?.durationMs;
-  return track.videoId === video.videoId && (duration == null || track.cues.every(cue => (cue.endMs ?? cue.startMs) <= duration));
 }
 
 function validatedTrack(result: Extract<CaptionResult, { status: 'success' }>, video: Video, options: JobOptions) {
