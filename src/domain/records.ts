@@ -9,6 +9,7 @@ import {
   isRecord,
   isSlug,
   isUtcTimestamp,
+  isWellFormedUnicode,
 } from './validation';
 
 export interface Channel {
@@ -107,7 +108,7 @@ export interface TranscriptTrackInput {
 /**
  * A persisted transcript track, identified by `videoId` and `trackKey`.
  *
- * `updatedAt` is the extraction time of the last content change, and `contentRevision` counts
+ * `updatedAt` tracks the last canonical content change, and `contentRevision` counts
  * stored content changes, including millisecond offset changes that rendering would hide.
  */
 export interface TranscriptTrack extends TranscriptTrackInput {
@@ -292,4 +293,28 @@ export function serializeTrackContent(track: TranscriptTrackInput): string {
     track.sourceRevision,
     track.cues.map(({ text, startMs, endMs }) => [text, startMs, endMs]),
   ]);
+}
+
+export function hasWellFormedChannelText(channel: Channel): boolean {
+  return isWellFormedUnicode(channel.name) && isWellFormedUnicode(channel.handle ?? '');
+}
+
+/** Check free text after structural parsing, including snapshots from older databases. */
+export function hasWellFormedVideoText({ channel, metadata }: Video): boolean {
+  if (!hasWellFormedChannelText(channel)) return false;
+  return !metadata || (isWellFormedUnicode(metadata.title)
+    && (metadata.description.status === 'unavailable' || isWellFormedUnicode(metadata.description.text))
+    && !metadata.chapters?.some(chapter => !isWellFormedUnicode(chapter.title))
+    && metadata.authors.every(author => isWellFormedUnicode(author.name))
+    && metadata.speakers.every(speaker => isWellFormedUnicode(speaker.id) && isWellFormedUnicode(speaker.name)));
+}
+
+export function fitsVideo(track: TranscriptTrackInput, video: Video) {
+  const duration = video.metadata?.durationMs;
+  return track.videoId === video.videoId && (duration == null || track.cues.every(cue => (cue.endMs ?? cue.startMs) <= duration));
+}
+
+export function chaptersFitDuration({ metadata }: Video) {
+  const duration = metadata?.durationMs;
+  return duration == null || !metadata?.chapters?.some(chapter => chapter.startMs > duration);
 }

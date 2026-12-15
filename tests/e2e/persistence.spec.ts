@@ -71,6 +71,7 @@ test('records and completed results survive a browser restart with the same prof
   const reread = await second.page.evaluate(async ({ videoId }) => {
     const store = await TubeCorpusStorage.openCorpusStore({ indexedDB });
     const state = {
+      exported: (await store.exportMarkdown(videoId, 'default')).hashes,
       job: await store.getJob('job-1'),
       item: await store.getJobItem('job-1', videoId),
       track: await store.getTrack(videoId, 'default'),
@@ -85,6 +86,7 @@ test('records and completed results survive a browser restart with the same prof
   expect(reread.item).toEqual(written.item);
   expect(reread.item?.status).toBe('completed');
   expect(reread.track).toEqual(written.track);
+  expect(reread.exported).toEqual(written.track.hashes);
   expect(reread.track?.cues).toEqual(fixtures.track.cues);
   expect(reread.video).toEqual(fixtures.video);
 });

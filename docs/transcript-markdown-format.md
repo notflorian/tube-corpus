@@ -16,6 +16,12 @@ youtube/<channel-id>/<YYYY-MM-DD>_<video-id>.md
 
 Use `unknown` for the year and date when publication date is unavailable. Use the stable video ID, not the title, as identity. If multiple tracks are explicitly exported, use a stable track-specific suffix and separate track identity to avoid overwriting. Channel-level bundles may be provided separately; they are not canonical single-video documents.
 
+For an additional track, append `-<digest>` before `.md` and `:<digest>` to
+the default document ID. The digest is the full lowercase SHA-256 hex of
+the exact UTF-8 track key, without a prefix. This keeps even long keys and
+case-only variants distinct on case-insensitive file systems. Validate
+against the expected relative path and supply the additional key separately.
+
 Encode files as UTF-8 without BOM, use LF line endings and exactly one final newline.
 
 ## Document structure
@@ -95,6 +101,25 @@ The backslashes are Markdown syntax, not transcript content. Escape literal back
 
 Preserve the original language, punctuation, numbers, cue order and meaning. Decode source HTML entities once, normalize Unicode to NFC and collapse internal whitespace/newlines within each cue to a single space. Trim cue boundaries. Remove only demonstrably technical duplicates; do not remove natural repetition or rewrite subtitles. Never silently truncate, summarize or translate. Keep speaker labels only when supplied by the source or reliably identified, without inventing identities.
 
+Decode entities only at acquisition when the source encoding requires it.
+Normalize source strings to NFC and convert CRLF and CR to LF. Preserve
+description line breaks, paragraphs and boundary spaces. Use YAML 1.2
+block mappings with two-space indentation, plain schema keys and JSON-style
+double-quoted strings. Escape angle brackets, U+007F through U+009F, U+2028, U+2029, U+FFFE
+and U+FFFF in YAML using lowercase four-digit Unicode escapes.
+Reject duplicate keys, aliases, tags and unknown fields.
+
+In the body, encode ampersands, angle brackets, control characters,
+Unicode line and paragraph separators and boundary spaces as decimal
+character references. Backslash-escape literal backslashes, backticks,
+asterisks, underscores, square brackets, hashes, tildes and pipes.
+Also escape a leading hyphen, plus or equals sign and the punctuation of
+a leading ordered-list marker. Encode embedded newlines in titles and
+chapter labels as `&#10;`. Description lines always use physical LFs.
+Separate body blocks by two LFs, including
+the empty description block. Decode escapes in one pass after removing
+structural markers and require an exact round trip.
+
 ## Hashing and incremental ingestion
 
 Use lowercase hexadecimal SHA-256 prefixed by `sha256:`. Hash UTF-8 bytes.
@@ -103,11 +128,28 @@ Use lowercase hexadecimal SHA-256 prefixed by `sha256:`. Hash UTF-8 bytes.
 - Metadata hash: hash canonical JSON (recursively sorted object keys, compact serialization, UTF-8, no insignificant whitespace) containing the source front matter excluding `ingestion`, plus the normalized original description and chapter array. Preserve array order.
 - Content hash: hash canonical JSON containing `metadata_hash` and `transcript_hash` computed as above, even if the optional metadata hash is omitted from the exported YAML.
 
+Use the exact metadata envelope
+`{"front_matter":{...},"description":"...","chapters":[]}`. Include every
+source field present in YAML, including explicit nulls. Omit absent fields.
+Use decoded, normalized text before Markdown escaping. Each ordered chapter
+is `{"start_seconds":0,"title":"Introduction"}` with its actual label and
+floored seconds. An unavailable description contributes an empty string.
+Sort object keys recursively by UTF-16 code units, encode strings with
+JSON escaping and emit compact JSON with no trailing LF. The content
+envelope is `{"metadata_hash":"sha256:…","transcript_hash":"sha256:…"}`.
+
+The default renderer omits unknown handles, empty author and speaker lists
+and unknown extractor versions. It includes nullable original language and
+the metadata hash. Optional word counts count space-separated tokens in
+normalized cues. Duration is floored to whole seconds. Check precise
+offsets against the known duration before rendering and compare whole
+seconds inclusively during parsing.
+
 Exclude extraction/update timestamps, extractor versions and hash fields from source hashes. An unchanged source must not trigger downstream re-indexing. Keep the existing updated_at on unchanged content. If only millisecond offsets change within a rendered second, the Markdown hash may remain unchanged; precise cue changes must be tracked separately in storage.
 
 ## Complete example
 
-All video/channel identifiers and content below are fictional; hash placeholders must be replaced with computed values before validation.
+The fictional [golden document](../tests/fixtures/canonical.md) uses a 24-character channel ID so the example passes the same identity checks as persisted videos. Its path is `youtube/UC_EXAMPLE00000000000000/2026-09-15_EXAMPLE0001.md`. The three digests below are calculated from this exact example.
 
 ```markdown
 ---
@@ -121,9 +163,9 @@ published_at: "2026-09-15"
 duration_seconds: 5
 language: "fr"
 channel:
-  id: "UC_EXAMPLE"
+  id: "UC_EXAMPLE00000000000000"
   name: "Finance Exemple"
-  url: "https://www.youtube.com/channel/UC_EXAMPLE"
+  url: "https://www.youtube.com/channel/UC_EXAMPLE00000000000000"
 transcript:
   language: "fr"
   original_language: "fr"
@@ -137,9 +179,9 @@ ingestion:
   updated_at: "2026-12-10T14:00:00Z"
   extractor: "tube-corpus"
   extractor_version: "1.0.0"
-  content_hash: "sha256:<computed-content-hash>"
-  transcript_hash: "sha256:<computed-transcript-hash>"
-  metadata_hash: "sha256:<computed-metadata-hash>"
+  content_hash: "sha256:cdd09fc256ee3a9d919fbddccf50f837bd7c9bd79a0c32cd27e133e6c7458e8a"
+  transcript_hash: "sha256:e9f2ea05768669fc416fbb7dee3428d795ee950fb9c2b5b603b22ab63355755c"
+  metadata_hash: "sha256:d12be099294aa44a39666832d4abd1b90e3546401eb8f8660ee4dc280ef1ef89"
 ---
 
 # Comprendre l'assurance-vie

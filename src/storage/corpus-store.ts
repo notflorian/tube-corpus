@@ -19,6 +19,10 @@ import {
   type OperationalError,
 } from '../domain/jobs';
 import {
+  chaptersFitDuration,
+  fitsVideo,
+  hasWellFormedChannelText,
+  hasWellFormedVideoText,
   parseChannel,
   parseTranscriptTrack,
   parseVideo,
@@ -28,7 +32,9 @@ import {
   type TranscriptTrackInput,
   type Video,
 } from '../domain/records';
-import { check, isNonNegativeSafeInteger, isRecord, toUtcTimestamp, utcTimestampSortKey } from '../domain/validation';
+import { check, isNonNegativeSafeInteger, isRecord, toUtcTimestamp, utcTimestampSortKey, ValidationError } from '../domain/validation';
+import { sha256 } from '../export/canonical';
+import { renderMarkdown, trackSource, videoSource } from '../export/markdown';
 import { StorageError, toStorageError } from './errors';
 import { openDatabase, type StoreName } from './schema';
 
@@ -120,7 +126,7 @@ export async function openCorpusStore({ indexedDB, name, now = Date.now }: Corpu
 
 /**
  * Durable source and job records. Every public method validates its input before opening a
- * transaction, performs all reads and writes in one IndexedDB transaction without other I/O,
+ * transaction, commits related writes in one IndexedDB transaction without other I/O,
  * and resolves only after the transaction has committed.
  */
 export class CorpusStore {
@@ -199,8 +205,12 @@ export class CorpusStore {
   }
 
   async putVideo(input: Video): Promise<Video> {
-    const video = this.validate(() => parseVideo(input));
-    return this.write(['videos'], (tx) => upsertVideo(tx, video));
+    const video = this.validate(() => {
+      const parsed = parseVideo(input);
+      check(hasWellFormedVideoText(parsed), 'video', 'requires well-formed Unicode');
+      return parsed;
+    });
+    return this.write(['videos', 'tracks'], (tx) => upsertVideo(tx, video, this.timestamp()));
   }
 
   getVideo(videoId: string): Promise<Video | undefined> {
@@ -419,7 +429,7 @@ export class CorpusStore {
     const { videos, expectedCursor, expectedRevision, cursor, complete } = parsed;
     const lastPageFingerprint = await fingerprintContent(JSON.stringify(parsed));
 
-    return this.write(['jobs', 'videos', 'channels', 'jobItems', 'scheduler'], async (tx) => {
+    return this.write(['jobs', 'videos', 'channels', 'jobItems', 'scheduler', 'tracks'], async (tx) => {
       const job = await getRequired<Job>(tx, 'jobs', jobId, 'job');
       if (job.options.provider && !lease) {
         throw new StorageError('illegal_transition', 'Runner jobs require a global step reservation.');
@@ -439,11 +449,16 @@ export class CorpusStore {
       }
       const now = this.timestamp();
       const items = tx.objectStore('jobItems');
-      for (const video of videos) {
-        if (video.channel.channelId !== job.channelId) {
+      for (const entry of videos) {
+        if (entry.channel.channelId !== job.channelId) {
           throw new StorageError('identity_mismatch', 'A discovered video belongs to a different channel than the job.');
         }
-        await upsertVideo(tx, video);
+        // Keep malformed metadata local to this item. Never repair or hash lossy text.
+        const video = hasWellFormedVideoText(entry) ? entry : {
+          videoId: entry.videoId, url: entry.url, availability: 'metadata_error' as const, metadata: null,
+          channel: await getRequired<Channel>(tx, 'channels', job.channelId, 'channel'),
+        };
+        await upsertVideo(tx, video, now);
         const existing = await request(items.get([jobId, video.videoId])) as JobItem | undefined;
         if (!existing) {
           await request(items.add(newItem(jobId, video, now)));
@@ -587,12 +602,38 @@ export class CorpusStore {
     });
   }
 
-  /** Reuse does not rewrite a shared track or issue an acquisition receipt. */
-  async reuseTrack(claim: Claim, track: TranscriptTrack, fallback: boolean): Promise<void> {
-    await this.write(['tracks', 'jobItems', 'scheduler'], async tx => {
+  /** Web Crypto runs between transactions. Recheck both inputs before publishing its result. */
+  private async prepareExport(videoId: string, trackKey: string, additionalTrack = false) {
+    const source = await this.read(['videos', 'tracks'], tx => readSource(tx, videoId, trackKey));
+    if (!source.track) throw new StorageError('not_found', 'The track is missing.');
+    const document = await checkedDocument(source.video, source.track, additionalTrack);
+    return { source: { video: source.video, track: source.track }, document, additionalTrack };
+  }
+
+  async exportMarkdown(videoId: string, trackKey: string, additionalTrack = false) {
+    const prepared = await this.prepareExport(videoId, trackKey, additionalTrack);
+    await this.write(['videos', 'tracks'], tx => cacheExport(tx, prepared));
+    return prepared.document;
+  }
+
+  /** Bind the operation to the original lease before asynchronous validation. */
+  private transcriptClaim(input: Claim, videoId: string): Claim {
+    const claim = { ...this.validate(() => parseClaim(input)) };
+    if (videoId !== claim.videoId) {
+      throw new StorageError('identity_mismatch', 'The transcript belongs to a different video than the claim.');
+    }
+    return claim;
+  }
+
+  /** Backfill canonical hashes without issuing a new acquisition receipt. */
+  async reuseTrack(claimInput: Claim, track: TranscriptTrack, fallback: boolean): Promise<void> {
+    const { videoId, trackKey, contentRevision } = track;
+    const claim = this.transcriptClaim(claimInput, videoId);
+    const prepared = await this.prepareExport(videoId, trackKey);
+    await this.write(['videos', 'tracks', 'jobItems', 'scheduler'], async tx => {
       const item = await this.requireLease(tx, claim, { allowExpired: false });
-      const stored = await getRequired<TranscriptTrack>(tx, 'tracks', [claim.videoId, track.trackKey], 'track');
-      if (!stored.complete || stored.videoId !== track.videoId || stored.contentRevision !== track.contentRevision) {
+      const stored = await cacheExport(tx, prepared);
+      if (stored.videoId !== item.videoId || stored.trackKey !== trackKey || stored.contentRevision !== contentRevision) {
         throw new StorageError('conflict', 'The selected track changed before reuse.');
       }
       await request(tx.objectStore('jobItems').put({
@@ -728,34 +769,29 @@ export class CorpusStore {
    */
   async saveTranscriptResult(claimInput: Claim, input: TranscriptTrackInput, fallback = false): Promise<SaveResultOutcome> {
     const track = this.validate(() => parseTranscriptTrack(input));
-    const claim = { ...this.validate(() => parseClaim(claimInput)) };
-    if (track.videoId !== claim.videoId) {
-      throw new StorageError('identity_mismatch', 'The transcript belongs to a different video than the claim.');
-    }
+    const claim = this.transcriptClaim(claimInput, track.videoId);
     const content = serializeTrackContent(track);
     const completion = track.complete ? { owner: claim.owner, resultFingerprint: await fingerprintContent(content) } : null;
 
+    const snapshot = await this.read(['videos', 'tracks', 'jobItems', 'scheduler'], async tx => {
+      const duplicate = await replay(tx, claim, track, completion);
+      if (duplicate) return duplicate;
+      await this.requireLease(tx, claim, { allowExpired: false });
+      return { duplicate: false as const, ...await readSource(tx, track.videoId, track.trackKey) };
+    });
+    if (snapshot.duplicate) return snapshot;
+
+    const preserved = !track.complete && snapshot.track?.complete ? snapshot.track : null;
+    const stored = preserved ?? this.validate(() => mergeTrack(snapshot.track, track, content));
+    if (track.complete) stored.hashes = (await checkedDocument(snapshot.video, stored)).hashes;
+
     return this.write(['videos', 'tracks', 'jobItems', 'scheduler'], async (tx) => {
       const items = tx.objectStore('jobItems');
-      const tracks = tx.objectStore('tracks');
-      const current = await getRequired<JobItem>(tx, 'jobItems', [claim.jobId, claim.videoId], 'job item');
-      if (
-        current.status === 'completed' && current.generation === claim.generation && current.trackKey === track.trackKey
-        && completion && current.completion?.owner === completion.owner
-        && current.completion.resultFingerprint === completion.resultFingerprint
-      ) {
-        const stored = await getRequired<TranscriptTrack>(tx, 'tracks', [track.videoId, track.trackKey], 'track');
-        return { item: current, track: stored, trackWritten: false, duplicate: true };
-      }
+      const duplicate = await replay(tx, claim, track, completion);
+      if (duplicate) return duplicate;
       const item = await this.requireLease(tx, claim, { allowExpired: false });
-      if (!await request(tx.objectStore('videos').getKey(track.videoId))) {
-        throw new StorageError('not_found', 'The video must be stored before its transcript.');
-      }
-
-      const existing = await request(tracks.get([track.videoId, track.trackKey])) as TranscriptTrack | undefined;
-      const preserved = !track.complete && existing?.complete ? existing : null;
-      const stored = preserved ?? mergeTrack(existing, track, content);
-      if (!preserved) await request(tracks.put(stored));
+      const current = await verifySource(tx, snapshot, track.trackKey);
+      if (!preserved) await request(tx.objectStore('tracks').put(stored));
 
       const updated: JobItem = {
         ...item,
@@ -772,7 +808,7 @@ export class CorpusStore {
         updatedAt: this.timestamp(),
       };
       await request(items.put(updated));
-      return { item: updated, track: stored, trackWritten: !preserved, duplicate: false };
+      return { item: updated, track: preserved ? current.track! : stored, trackWritten: !preserved, duplicate: false };
     });
   }
 
@@ -955,17 +991,23 @@ async function getRequired<T>(tx: IDBTransaction, store: StoreName, key: IDBVali
 /**
  * Stores a video and retains previously known fields when access has been lost.
  */
-async function upsertVideo(tx: IDBTransaction, video: Video): Promise<Video> {
+async function upsertVideo(tx: IDBTransaction, video: Video, now: string): Promise<Video> {
   const videos = tx.objectStore('videos');
   const existing = await request(videos.get(video.videoId)) as Video | undefined;
   if (video.metadata === null && existing && existing.channel.channelId !== video.channel.channelId) {
     throw new StorageError('identity_mismatch', 'The video was previously recorded for a different channel.');
   }
+  // Merge known fields before checking export eligibility. A malformed legacy
+  // field must not erase unrelated metadata that the provider can no longer supply.
   const previous = existing?.metadata;
   const { metadata } = video;
   let stored = video;
   if (previous && metadata === null) {
-    stored = { ...video, metadata: previous };
+    stored = {
+      ...video, metadata: previous,
+      channel: video.availability === 'metadata_error' && hasWellFormedChannelText(existing.channel)
+        ? existing.channel : video.channel,
+    };
   } else if (previous && metadata && existing.channel.channelId === video.channel.channelId
     && (video.availability === 'unavailable' || video.availability === 'restricted')) {
     stored = {
@@ -982,6 +1024,20 @@ async function upsertVideo(tx: IDBTransaction, video: Video): Promise<Video> {
       },
     };
   }
+  const validText = hasWellFormedVideoText(stored);
+  const changed = previous && validText
+    && (!hasWellFormedVideoText(existing) || JSON.stringify(videoSource(existing)) !== JSON.stringify(videoSource(stored)));
+  // Millisecond bounds can invalidate an export without changing its rendered seconds.
+  const invalidateAll = changed || !validText || !chaptersFitDuration(stored);
+  if (previous && (invalidateAll || previous.durationMs !== stored.metadata?.durationMs)) {
+    const tracks = tx.objectStore('tracks');
+    const variants: TranscriptTrack[] = await request(tracks.index('byVideoId').getAll(video.videoId));
+    for (const track of variants) {
+      if (track.complete && (invalidateAll || !fitsVideo(track, stored))) await request(tracks.put({
+        ...track, updatedAt: changed ? advance(track.updatedAt, now) : track.updatedAt, hashes: emptyHashes(),
+      }));
+    }
+  }
   await request(videos.put(stored));
   return stored;
 }
@@ -992,21 +1048,98 @@ async function upsertVideo(tx: IDBTransaction, video: Video): Promise<Video> {
  */
 async function fingerprintContent(content: string): Promise<string> {
   try {
-    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(content));
-    return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+    return (await sha256(content)).slice(7);
   } catch {
     throw new StorageError('unsupported_environment', 'The Web Crypto API is unavailable here; use the store from a secure extension context.');
   }
 }
 
-function mergeTrack(existing: TranscriptTrack | undefined, track: TranscriptTrackInput, content: string): TranscriptTrack {
-  if (existing && serializeTrackContent(existing) === content) {
-    return { ...track, updatedAt: existing.updatedAt, contentRevision: existing.contentRevision };
+async function replay(tx: IDBTransaction, claim: Claim, track: TranscriptTrackInput, completion: JobItem['completion']) {
+  if (!completion) return;
+  const item = await getRequired<JobItem>(tx, 'jobItems', [claim.jobId, claim.videoId], 'job item');
+  if (item.status === 'completed' && item.generation === claim.generation && item.trackKey === track.trackKey
+    && item.completion?.owner === completion.owner && item.completion.resultFingerprint === completion.resultFingerprint) {
+    const stored = await getRequired<TranscriptTrack>(tx, 'tracks', [track.videoId, track.trackKey], 'track');
+    return { item, track: stored, trackWritten: false, duplicate: true as const };
   }
-  const updatedAt = existing && utcTimestampSortKey(existing.updatedAt) > utcTimestampSortKey(track.extractedAt)
-    ? existing.updatedAt
-    : track.extractedAt;
-  return { ...track, updatedAt, contentRevision: (existing?.contentRevision ?? 0) + 1 };
+}
+
+interface SourceSnapshot {
+  video: Video;
+  track?: TranscriptTrack;
+}
+
+async function readSource(tx: IDBTransaction, videoId: string, trackKey: string): Promise<SourceSnapshot> {
+  const video = await getRequired<Video>(tx, 'videos', videoId, 'video');
+  const track = await request(tx.objectStore('tracks').get([videoId, trackKey]));
+  return { video, track };
+}
+
+// A simultaneous export can backfill hashes without modifying any input.
+function trackSnapshot(track?: TranscriptTrack) {
+  return track && JSON.stringify({ ...track, hashes: undefined });
+}
+
+async function verifySource(tx: IDBTransaction, source: SourceSnapshot, key: string) {
+  const current = await readSource(tx, source.video.videoId, key);
+  if (JSON.stringify(current.video) !== JSON.stringify(source.video)
+    || trackSnapshot(current.track) !== trackSnapshot(source.track)) {
+    throw new StorageError('conflict', 'The export source changed during validation. Retry with current records.');
+  }
+  return current;
+}
+
+async function checkedDocument(video: Video, track: TranscriptTrack, additionalTrack = false) {
+  try {
+    return await renderMarkdown(video, track, { additionalTrack });
+  } catch (error) {
+    throw toStorageError(error);
+  }
+}
+
+async function cacheExport(tx: IDBTransaction, prepared: {
+  source: Required<SourceSnapshot>;
+  document: Awaited<ReturnType<typeof renderMarkdown>>;
+  additionalTrack: boolean;
+}) {
+  const { source, document, additionalTrack } = prepared;
+  const { track } = source;
+  await verifySource(tx, source, track.trackKey);
+  if (!additionalTrack && JSON.stringify(track.hashes) !== JSON.stringify(document.hashes)) {
+    await request(tx.objectStore('tracks').put({ ...track, hashes: document.hashes }));
+  }
+  return track;
+}
+
+function emptyHashes() {
+  return { content: null, transcript: null, metadata: null };
+}
+
+function advance(previous: string, proposed: string) {
+  return utcTimestampSortKey(proposed) > utcTimestampSortKey(previous)
+    ? proposed : toUtcTimestamp(Date.parse(previous) + 1);
+}
+
+function sameCanonicalTrack(existing: TranscriptTrack, track: TranscriptTrackInput): boolean {
+  if (!existing.complete || !track.complete) return false;
+  const incoming = trackSource(track);
+  try {
+    return JSON.stringify(trackSource(existing)) === JSON.stringify(incoming);
+  } catch (error) {
+    // Older databases may contain cues that cannot be represented in UTF-8.
+    if (error instanceof ValidationError) return false;
+    throw error;
+  }
+}
+
+function mergeTrack(existing: TranscriptTrack | undefined, track: TranscriptTrackInput, content: string): TranscriptTrack {
+  const identical = existing && serializeTrackContent(existing) === content;
+  const unchanged = identical || (existing && sameCanonicalTrack(existing, track));
+  return {
+    ...track, hashes: emptyHashes(),
+    contentRevision: (existing?.contentRevision ?? 0) + (identical ? 0 : 1),
+    updatedAt: !existing ? track.extractedAt : unchanged ? existing.updatedAt : advance(existing.updatedAt, track.extractedAt),
+  };
 }
 
 /**

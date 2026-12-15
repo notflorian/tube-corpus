@@ -181,3 +181,25 @@ proposed scope under the applicable terms and rights and demonstrate that
 the visible-panel method reliably detects navigation races, incomplete
 results, sign-in requirements, restrictions, and rate limits. Record the
 feasibility decision and confirm the batch can pause on access failures.
+
+## Inspect a canonical export
+
+Manual acceptance is pending. Use Node.js 24 LTS and npm at the repository root. No browser, account or YouTube access is needed.
+
+1. Run `npm ci`. Expect a successful installation from the lockfile.
+2. Run the following command. The demo saves the synthetic French video `EXAMPLE0001` in an in-memory IndexedDB database and calls `CorpusStore.exportMarkdown` twice, with a fresh extraction between exports.
+
+   ```sh
+   node --input-type=module -e "import { runnerImport } from 'vite'; await runnerImport('./tests/fixtures/export-demo.ts')"
+   ```
+
+3. Inspect the first document. Expect `youtube/UC_EXAMPLE00000000000000/2026-09-15_EXAMPLE0001.md`, `youtube:EXAMPLE0001`, the title `Comprendre l'assurance-vie` and the three French cues at `(0:00)`, `(0:01)` and `(0:03)`. Only the first two lines end in a backslash. Compare with `tests/fixtures/canonical.md`.
+4. Inspect the second document. Expect `extracted_at` to change from `2026-12-10T14:00:00Z` to `2026-12-11T09:00:00Z` and `extractor_version` from `1.0.0` to `1.0.1`. Success requires both documents to retain `updated_at: "2026-12-10T14:00:00Z"` and these three hashes.
+
+   ```text
+   metadata_hash    sha256:d12be099294aa44a39666832d4abd1b90e3546401eb8f8660ee4dc280ef1ef89
+   transcript_hash  sha256:e9f2ea05768669fc416fbb7dee3428d795ee950fb9c2b5b603b22ab63355755c
+   content_hash     sha256:cdd09fc256ee3a9d919fbddccf50f837bd7c9bd79a0c32cd27e133e6c7458e8a
+   ```
+
+5. The process exits and discards the synthetic database. No export files or browser data need cleanup.

@@ -19,6 +19,11 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+/** Lone UTF-16 surrogates do not round-trip through UTF-8. */
+export function isWellFormedUnicode(value: string): boolean {
+  return !/\p{Cs}/u.test(value);
+}
+
 export function isNonNegativeSafeInteger(value: unknown): value is number {
   return Number.isSafeInteger(value) && (value as number) >= 0;
 }
