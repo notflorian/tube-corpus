@@ -742,6 +742,28 @@ describe('leases and concurrency', () => {
     await expectStorageError(store.setJobStatus(jobId, 'finished'), 'illegal_transition');
   });
 
+  it('wakes a runner for scheduled deferred items before automatic completion', async () => {
+    await store.createJob({
+      jobId, channelId, status: 'running', options: { provider: 'synthetic', preferredLanguages: [], refreshCompleted: false },
+    });
+    const page = await store.reserveStep('w', leaseMs);
+    if (!('lease' in page)) throw new Error('Expected discovery');
+    await store.recordDiscoveryPage(jobId, {
+      videos: [video(videoA)], expectedRevision: 0, expectedCursor: null, cursor: null, complete: true,
+    }, page.lease, channel);
+    await store.releaseStep(page.lease);
+    const work = await store.reserveStep('w', leaseMs);
+    if (!('claim' in work) || !work.claim) throw new Error('Expected a claim');
+    const retryAt = clock + 3_600_000;
+    await store.recordItemOutcome(work.claim, { status: 'deferred_live', error: null, retryAt });
+    await store.releaseStep(work.lease);
+    await expectStorageError(store.setJobStatus(jobId, 'finished'), 'illegal_transition');
+    expect(await store.reserveStep('w', leaseMs)).toEqual({ wakeAt: retryAt });
+    expect((await store.getJob(jobId))?.status).toBe('running');
+    clock = retryAt;
+    expect(await store.reserveStep('w', leaseMs)).toMatchObject({ claim: { videoId: videoA, generation: 2 } });
+  });
+
   it('reports malformed keys as invalid input', async () => {
     await seedJob([videoA]);
     await expectStorageError(store.getJobItem(jobId, undefined as never), 'invalid_input');
@@ -771,11 +793,13 @@ describe('leases and concurrency', () => {
     expect(await store.getTrack(videoA, 'default')).toEqual(saved.track);
   });
 
-  it('lets a cancelled job save in-flight work before another job claims the video', async () => {
+  it('fences a cancelled job immediately, even before another job claims the video', async () => {
     await seedJob([videoA]);
     const claim = await store.claimItem(jobId, videoA, 'w', leaseMs);
     await store.setJobStatus(jobId, 'cancelled');
-    expect((await store.saveTranscriptResult(claim, track(videoA))).item.status).toBe('completed');
+    await expectStorageError(store.saveTranscriptResult(claim, track(videoA)), 'stale_claim');
+    await expectStorageError(store.renewLease(claim, leaseMs), 'stale_claim');
+    expect((await store.getJobItem(jobId, videoA))?.status).toBe('pending');
   });
 
   it('does not requeue items of a terminal job', async () => {

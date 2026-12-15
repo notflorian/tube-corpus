@@ -37,7 +37,7 @@ name the field and rule without echoing its value.
 
 ## Schema
 
-Database `tube-corpus`, schema version 1.
+Database `tube-corpus`, schema version 2.
 
 | Store | Key path | Indexes |
 | --- | --- | --- |
@@ -46,6 +46,7 @@ Database `tube-corpus`, schema version 1.
 | `tracks` | `[videoId, trackKey]` | `byVideoId` |
 | `jobs` | `jobId` | `byChannelId`, `byStatus` |
 | `jobItems` | `[jobId, videoId]` | `byJobId`, `byJobIdAndStatus`, `byVideoId` |
+| `scheduler` | out-of-line key for global slot, catalog or provider cooldown | none |
 
 Compound primary keys enforce uniqueness, so repeated upserts never create
 duplicates. Titles and URL spellings are never part of an identity. Lease
@@ -54,6 +55,13 @@ ISO 8601 strings ending in `Z`, with up to nine fractional digits; adapters
 convert numeric offsets to UTC before storage.
 
 ### Migrations
+
+Version 2 adds only the scheduler store. Existing rows remain unchanged.
+Missing failure counters start at zero. Jobs without a provider remain
+available through the original repository APIs and are never auto-run.
+New [runner jobs](jobs.md) use `reserveStep` instead of direct item claims.
+The slot, its generation and any item claim are allocated together.
+Renewal extends both deadlines. A stale release cannot clear a new slot.
 
 `schemaVersion` in `src/storage/schema.ts` is the single version number.
 Every schema change increments it and adds an `if (oldVersion < N)` step to
@@ -82,7 +90,12 @@ over-matches; rely on the error code for behavior.
 
 ## Job runner contract
 
-- `createJob` requires the channel to be stored. `recordDiscoveryPage`
+- Standalone jobs require a stored channel. Runner jobs may queue a stable
+  channel ID before resolution so the initial request can recover too.
+  The runner stores the channel with the first page. `recordDiscoveryPage`
+  requires a current step reservation for runner jobs. Standalone
+  `CatalogDiscovery.resume` accepts only jobs without a provider.
+  For either path, `recordDiscoveryPage`
   atomically upserts a page of videos, adds items for videos new to the job,
   and advances the cursor, completion flag, and revision. Available videos
   start `pending`. Live or upcoming, unavailable, restricted, and malformed
@@ -91,14 +104,16 @@ over-matches; rely on the error code for behavior.
   Pass the cursor and revision used to request the page as `expectedCursor`
   and `expectedRevision`. New jobs start with a null cursor and revision
   zero. For older checkpoints, pass `job.discovery.revision ?? 0`. Use a
-  null continuation `cursor` for a complete page. An incomplete page
+  null continuation `cursor` for a complete page. An incomplete page without an explicit limit
   requires a different, non-null continuation cursor.
 - An exact replay of the most recently accepted page returns the current
   job without writing. An internal fingerprint compares the normalized
   videos, both cursors, request revision, and completion flag. Any other
   page submitted against an outdated checkpoint fails with
-  `stale_discovery`. Re-read the checkpoint to continue discovery. Existing
-  items are never reset. Consumed cursors on the checkpoint let the
+  `stale_discovery`. Re-read the checkpoint to continue discovery. On
+  overlapping pages, runner jobs reclassify unattempted items using the
+  latest catalog availability. Explicit retries and prior acquisition
+  results are preserved. Consumed cursors on the checkpoint let the
   [catalog](catalog.md) detect cycles after a restart.
 - `restartDiscovery` compares the expected cursor and revision, then clears
   the cursor, consumed cursors, and replay fingerprint while incrementing the
@@ -108,14 +123,20 @@ over-matches; rely on the error code for behavior.
   after completion.
 - Job statuses follow `jobTransitions` in `src/domain/jobs.ts`. `finished`
   and `cancelled` are terminal. A job can finish only after discovery is
-  complete, no item is `pending`, `running`, or `retryable_error`, and no
+  complete or explicitly limited, no item is `pending`, `running`, or `retryable_error`, and no
   `deferred_live` item awaits a scheduled retry.
 - Item statuses follow `jobItemTransitions`. Only a claim moves an item to
-  `running`. Only `saveTranscriptResult` can complete an item, and only
+  `running`. Only `saveTranscriptResult` or verified `reuseTrack` can complete an item. Only
   `requeueItem` can return a settled item to `pending`. Items of a finished
   or cancelled job cannot be requeued.
-- An unexpired lease owner may still save its result or outcome after the
-  job was paused or cancelled, provided another job has not claimed the video.
+- Pausing or cancelling fences outstanding claims immediately and returns
+  running items to pending. The revoked slot blocks another reservation
+  until the owner releases it or it expires. A previously committed receipt
+  remains valid.
+- For a restriction on a current step, `setJobStatus` commits the catalog
+  or provider deadline, job pause and claim revocation in one transaction.
+  A fenced response can only extend the deadline. Like `extendCooldown`,
+  this never shortens a newer cooldown.
 
 ### Leases
 

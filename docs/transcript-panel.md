@@ -70,7 +70,7 @@ outside this adapter.
 | `panel.html`, `src/dashboard/panel-demo.ts` | The synthetic demonstration page. |
 
 The provider performs no storage writes, retries, scheduling or Markdown
-rendering. The planned runner behavior for these outcomes is described in
+rendering. The runner behavior for these outcomes is described in
 [Selection and runner integration](captions.md#selection-and-runner-integration).
 Content scripts run as classic scripts, so `vite.content.config.ts` bundles
 `content.js` as a standalone script in a second build pass. `npm run build`
@@ -369,7 +369,7 @@ The adapter cannot establish the following:
 - why a collection tab never announces its reader. A redirect to a page the
   content script does not run on, such as a consent or sign-in page outside
   `www.youtube.com`, ends as `timeout`, not as a detected barrier. The live
-  validation must check these redirects. The future runner needs bounded
+  validation must check these redirects. The runner uses bounded
   backoff for retries.
 
 The elapsed video time after the last cue does not establish completeness.
@@ -559,9 +559,9 @@ Visible barrier labels are matched in English and French. Hidden text is
 excluded from barrier and track label decisions. Named controls use an
 explicit `aria-label` when present, then their visible text as a fallback.
 The reader stops on every detected barrier and makes no further request.
-The future runner should pause on `auth_required`, `restricted`,
-`rate_limited` and `disabled`. It should mark `incomplete` as `needs_review`
-and preserve the last valid track.
+The [runner](jobs.md) pauses on `auth_required`, `restricted`,
+`rate_limited` and `disabled`. It marks `incomplete` as `needs_review`
+and preserves the last valid track.
 
 ## Cancellation and cleanup
 
@@ -679,7 +679,7 @@ Automated tests are credential-free and never contact YouTube or Google.
   - visible block and table-cell boundaries and contiguous inline cue text
     in offline Chromium fixtures;
   - the unanswered panel request to the built content script;
-  - the manifest's unchanged permissions and self-contained `content.js`.
+  - the manifest's alarms-only permission and self-contained `content.js`.
 
 ## How to test (happy path)
 

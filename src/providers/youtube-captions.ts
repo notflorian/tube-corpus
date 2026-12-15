@@ -95,11 +95,14 @@ export class YoutubeCaptionProvider implements CaptionProvider {
     this.transport = new CaptionTransport(fetcher, now);
   }
 
+  get cooldownUntil() { return this.transport.cooldownUntil; }
+
   async acquire(video: CaptionVideo, policy: LanguagePolicy, signal: AbortSignal): Promise<CaptionResult> {
     if (signal.aborted) return { status: 'cancelled' };
     if (!isVideoId(video.videoId)) return { status: 'malformed' };
     const controller = new AbortController();
-    const cancel = () => controller.abort('cancelled');
+    const cancel = () => controller.abort(signal.reason instanceof DOMException && signal.reason.name === 'TimeoutError'
+      ? 'timeout' : 'cancelled');
     signal.addEventListener('abort', cancel, { once: true });
     const timer = setTimeout(() => controller.abort('timeout'), this.timeoutMs);
     // Synchronous processing can delay the timer past the deadline, so each processing phase also reads the clock.

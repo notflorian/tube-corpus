@@ -1592,7 +1592,7 @@ test('the built watch-page script answers identity and leaves transcript-panel r
 
 test('the built extension keeps its permissions and a self-contained content script', async () => {
   const manifest = JSON.parse(await readFile(resolve('dist/manifest.json'), 'utf8')) as Record<string, unknown>;
-  expect(manifest.permissions).toBeUndefined();
+  expect(manifest.permissions).toEqual(['alarms']);
   expect(manifest.host_permissions).toBeUndefined();
   expect(manifest.content_scripts).toEqual([{
     matches: ['https://www.youtube.com/*', 'https://youtube.com/*', 'https://m.youtube.com/*'], js: ['content.js'],

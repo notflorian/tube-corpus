@@ -37,6 +37,8 @@ export interface CaptionFailure {
   status: 'no_captions' | 'language_unavailable' | 'auth_required' | 'consent_refused'
     | 'restricted' | 'rate_limited' | 'quota_exhausted' | 'transient' | 'timeout'
     | 'cancelled' | 'malformed' | 'identity_mismatch' | 'incomplete' | 'ambiguous' | 'unavailable'
+    /** No authorized local file was supplied for this video. It says nothing about access to other videos. */
+    | 'local_input_missing'
     /** The provider's acquisition method is not enabled for live use; no source was contacted. */
     | 'disabled';
   retryAfterMs?: number;
@@ -50,6 +52,8 @@ export type CaptionResult = CaptionFailure | {
 };
 
 export interface CaptionProvider {
+  /** Latest provider-wide Retry-After deadline in epoch milliseconds, including interrupted reads. */
+  readonly cooldownUntil?: number;
   acquire(video: CaptionVideo, policy: LanguagePolicy, signal: AbortSignal): Promise<CaptionResult>;
 }
 

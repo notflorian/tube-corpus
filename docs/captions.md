@@ -134,7 +134,7 @@ extension. Reapply after rebuilding. Keep local settings outside Git.
 
 ```json
 {
-  "permissions": ["identity"],
+  "permissions": ["alarms", "identity"],
   "host_permissions": ["https://youtube.googleapis.com/*"],
   "oauth2": {
     "client_id": "YOUR_CHROME_EXTENSION_CLIENT_ID.apps.googleusercontent.com",
@@ -209,7 +209,7 @@ the stable track key breaks ties in ordinal order. The result reports the select
 actual language and any fallback. Unknown language, unknown type and an
 explicit-language fallback also generate storage-compatible quality flags.
 
-| Outcome | Future runner action |
+| Outcome | Runner action |
 | --- | --- |
 | success | Persist the validated track and completion checkpoint atomically under the current lease. |
 | no_captions, language_unavailable, unavailable | Record the corresponding item status. A new language policy requires operator action. |
@@ -218,6 +218,7 @@ explicit-language fallback also generate storage-compatible quality flags.
 | transient, timeout | Record a retryable failure and apply the runner's bounded backoff. |
 | cancelled | Release the lease and preserve existing results. |
 | malformed, identity_mismatch, incomplete, ambiguous | Mark needs_review and preserve the last valid track. |
+| local_input_missing | Mark needs_review for that video only, without an automatic retry. Supplying the file and retrying the video recovers it. |
 | disabled | Pause and surface the provider's feasibility gate. The provider contacted no source; only a reviewed operator decision enables it. |
 
 A success reports its evidence: `authorized_import` for a local file,
@@ -259,9 +260,12 @@ classification replaces it. An error body that stalls
 until the deadline is cancelled, and the acquisition reports that
 classification with its retryAfterMs instead of `timeout`. Reloading or reopening the
 caption page starts a new provider without the previous cooldown, so wait
-for the reported retryAfterMs before retrying. The future persistent runner
-must persist the deadline with the job state to share a durable cooldown
-across extension pages. Cooldown deadlines are computed and compared with the
+for the reported retryAfterMs before retrying. The [job runner](jobs.md)
+persists the deadline in the scheduler store to share a durable cooldown
+across extension pages. On cancellation or timeout it also reads the
+provider's `cooldownUntil` epoch timestamp, so an interrupted body read
+preserves the original deadline even after an operator pause and restart.
+Cooldown deadlines are computed and compared with the
 injected wall clock (`Date.now` by default), so a wall-clock correction during
 a cooldown can shorten or lengthen the remaining delay.
 

@@ -95,6 +95,13 @@ export class CaptionTransport {
 
   constructor(private readonly fetcher: typeof fetch, private readonly now: () => number) {}
 
+  get cooldownUntil(): number | undefined {
+    const now = this.now();
+    let latest = now;
+    for (const { until } of this.cooldowns.values()) latest = Math.max(latest, until);
+    return latest > now ? latest : undefined;
+  }
+
   /**
    * Replays active cooldowns as a deferred error without sending a request, with the longest remaining delay. An active
    * pause applies to every video; otherwise a video receives its own outcome, such as unavailable, or else transient.
