@@ -1,3 +1,5 @@
+import './dashboard.css';
+import './batch';
 import { readSyntheticPanel } from '../content/synthetic-panel';
 import { acquireSyntheticTranscript } from '../domain/acquisition';
 import type { AcquisitionResult, SessionStatus } from '../domain/acquisition';

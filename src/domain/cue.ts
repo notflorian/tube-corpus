@@ -44,3 +44,11 @@ export function areValidCues(value: unknown): value is Cue[] {
     throw error;
   }
 }
+
+/**
+ * Collapses caption whitespace to single spaces and trims it. Caption whitespace is the ECMAScript white space and
+ * line terminator set plus NEL (U+0085), which the \s class omits.
+ */
+export function collapseCaptionWhitespace(text: string): string {
+  return text.replace(/[\s\u0085]+/gu, ' ').trim();
+}

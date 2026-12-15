@@ -1,8 +1,8 @@
 import { isChannelId } from '../domain/identity';
 import {
-  isOpaqueId, parseJobOptions, type Claim, type Job, type JobItemStatus, type JobOptions,
+  changedSelection, countItems, hasCompleteCoverage, isOpaqueId, parseJobOptions, type Claim, type Job, type JobOptions,
 } from '../domain/jobs';
-import { parseTranscriptTrack, type TranscriptSource, type TranscriptTrackInput, type Video } from '../domain/records';
+import { fitsVideo, hasWellFormedVideoText, parseTranscriptTrack, type TranscriptSource, type Video } from '../domain/records';
 import { check } from '../domain/validation';
 import { readCatalogPage } from '../providers/catalog-discovery';
 import { CatalogError } from '../providers/catalog-error';
@@ -10,7 +10,7 @@ import {
   selectCaptionTrack, type CaptionFailure, type CaptionProvider, type CaptionResult,
 } from '../providers/caption-contract';
 import type { CatalogProvider } from '../providers/youtube-catalog';
-import { catalogOutcome, isRestriction, type CorpusStore, type StepFailure } from '../storage/corpus-store';
+import { catalogOutcome, isRestriction, selectionRejection, type CorpusStore, type StepFailure } from '../storage/corpus-store';
 import { StorageError } from '../storage/errors';
 
 export type RunnerOptions = JobOptions & { provider: TranscriptSource };
@@ -85,18 +85,74 @@ export class JobRunner {
     return this.store.requeueItem(jobId, videoId, true);
   }
 
+  listJobs() { return this.store.listRunnerJobs(); }
+
+  async dashboard(jobId?: string) {
+    const history = (await this.store.listRunnerJobs()).map(({ jobId, channelId, status, createdAt }) =>
+      ({ jobId, channelId, status, createdAt }));
+    const selected = jobId ?? history.find(j => j.status === 'running')?.jobId ?? history[0]?.jobId;
+    if (!selected) return { history, current: null };
+    const { job, items, retryAt } = await this.store.snapshot(selected);
+    check(job.options.provider, 'job', 'requires a runner job');
+    const rows = [];
+    for (const [index, item] of items.entries()) {
+      const { videoId, trackKey } = item;
+      let track = null;
+      if (item.status === 'completed') {
+        if (!trackKey) {
+          items[index] = changedSelection(item, 'missing_selection');
+        } else {
+          try {
+            const source = await this.store.readExportSource(videoId, trackKey, { job, primary: item });
+            track = { language: source.track.language, source: source.track.source };
+          } catch (cause) {
+            items[index] = changedSelection(item, selectionRejection(cause));
+          }
+        }
+      }
+      const { status, error, fallbackLanguage } = items[index];
+      rows.push({
+        status, videoId, reason: error?.code, fallback: !!fallbackLanguage,
+        reused: status === 'completed' && !item.completion,
+        track, retryable: ['failed', 'no_captions', 'needs_review', 'language_unavailable'].includes(item.status),
+      });
+    }
+    return { history, current: {
+      ...this.summarize({ job, items, retryAt }), error: job.error?.code,
+      jobId: selected, channelId: job.channelId, options: job.options, rows,
+    } };
+  }
+
+  async launch(jobId: string, input: string, individual: boolean, options: RunnerOptions) {
+    const catalog = this.deps.catalog;
+    if (!catalog) throw new CatalogError('invalid_configuration');
+    const deadline = await this.store.catalogDeadline();
+    if (deadline > this.now()) throw new CatalogError('rate_limited', deadline);
+    try {
+      if (individual) {
+        await this.store.importJob(jobId, await catalog.resolveVideo(input), options);
+      } else {
+        const { channel } = await catalog.resolveChannel(input);
+        await this.start(jobId, channel.channelId, options);
+      }
+    } catch (cause) {
+      // Resolution can be throttled before there is a job to own the cooldown.
+      if (cause instanceof CatalogError && cause.retryAt !== null) await this.store.extendCatalogDeadline(cause.retryAt);
+      throw cause;
+    }
+  }
+
   async progress(jobId: string) {
-    const { job, items, retryAt } = await this.store.snapshot(jobId);
-    const counts: Record<JobItemStatus, number> = {
-      pending: 0, running: 0, completed: 0, no_captions: 0, unavailable: 0, restricted: 0,
-      deferred_live: 0, language_unavailable: 0, needs_review: 0, retryable_error: 0, failed: 0,
-    };
-    for (const item of items) counts[item.status]++;
+    return this.summarize(await this.store.snapshot(jobId));
+  }
+
+  private summarize({ job, items, retryAt }: Awaited<ReturnType<CorpusStore['snapshot']>>) {
+    const { counts, settled } = countItems(items);
     return {
-      status: job.status, retryAt, discovered: items.length, counts, discoveryComplete: job.discovery.complete,
+      status: job.status, retryAt, discovered: items.length, counts, settled, discoveryComplete: job.discovery.complete,
       languageFallbacks: items.filter(item => item.fallbackLanguage).length,
       limited: job.discovery.limited ?? false, error: job.error,
-      allSuccessful: job.status === 'finished' && job.discovery.complete && counts.completed === items.length,
+      allSuccessful: hasCompleteCoverage(job, counts.completed, items.length),
     };
   }
 
@@ -224,14 +280,22 @@ export class JobRunner {
       return this.failure(claim, step, failures, { status: 'identity_mismatch' });
     }
     if (video.availability !== 'available') return this.store.recordItemOutcome(claim, catalogOutcome(video.availability));
+    // A legacy job may have admitted malformed text before canonical validation existed.
+    if (!hasWellFormedVideoText(video)) return this.store.recordItemOutcome(claim, catalogOutcome('metadata_error'));
     const { provider, refreshCompleted, refreshVideoIds, requestedLanguage, allowFallback, preferredLanguages } = job.options;
     const policy = { requestedLanguage, allowFallback, preferredLanguages };
+    const handleInvalidTrack = (cause: unknown) => {
+      if (!(cause instanceof StorageError && cause.code === 'invalid_input')) throw cause;
+      return this.failure(claim, step, failures, { status: 'malformed' });
+    };
     if (!refreshCompleted && !refreshVideoIds?.includes(videoId)) {
       const tracks = (await this.store.listTracksByVideo(videoId)).filter(track => track.complete);
       if (tracks.length) {
         const compatible = tracks.filter(track => track.source === provider && fitsVideo(track, video));
         const choice = selectCaptionTrack(compatible, video.metadata?.language ?? null, policy);
-        if (choice.status === 'selected') return this.store.reuseTrack(claim, choice.candidate, choice.selection.fallback);
+        if (choice.status === 'selected') {
+          return this.store.reuseTrack(claim, choice.candidate, choice.selection.fallback).catch(handleInvalidTrack);
+        }
         return this.store.recordItemOutcome(claim, { status: 'needs_review', retryAt: null, error: error('incompatible_track') });
       }
     }
@@ -261,7 +325,8 @@ export class JobRunner {
     }
     const track = validatedTrack(result, video, job.options);
     if (!track) return this.failure(claim, step, failures, { status: 'malformed' });
-    return this.store.saveTranscriptResult(claim, track, requestedLanguage !== undefined && requestedLanguage !== track.language);
+    return this.store.saveTranscriptResult(claim, track, requestedLanguage !== undefined && requestedLanguage !== track.language)
+      .catch(handleInvalidTrack);
   }
 
   private captionDeadline({ status, retryAfterMs }: CaptionFailure, adapter: CaptionProvider) {
@@ -297,11 +362,6 @@ export class JobRunner {
 
 function stale(cause: unknown) {
   return cause instanceof StorageError && (cause.code === 'stale_claim' || cause.code === 'lease_expired');
-}
-
-function fitsVideo(track: TranscriptTrackInput, video: Video) {
-  const duration = video.metadata?.durationMs;
-  return track.videoId === video.videoId && (duration == null || track.cues.every(cue => (cue.endMs ?? cue.startMs) <= duration));
 }
 
 function validatedTrack(result: Extract<CaptionResult, { status: 'success' }>, video: Video, options: JobOptions) {

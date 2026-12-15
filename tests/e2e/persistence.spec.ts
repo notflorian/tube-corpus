@@ -1,4 +1,4 @@
-import { copyFile, mkdtemp, rm } from 'node:fs/promises';
+import { copyFile, readFile, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { chromium, expect, test, type BrowserContext, type Page } from '@playwright/test';
@@ -71,6 +71,7 @@ test('records and completed results survive a browser restart with the same prof
   const reread = await second.page.evaluate(async ({ videoId }) => {
     const store = await TubeCorpusStorage.openCorpusStore({ indexedDB });
     const state = {
+      exported: (await store.exportMarkdown(videoId, 'default')).hashes,
       job: await store.getJob('job-1'),
       item: await store.getJobItem('job-1', videoId),
       track: await store.getTrack(videoId, 'default'),
@@ -85,6 +86,7 @@ test('records and completed results survive a browser restart with the same prof
   expect(reread.item).toEqual(written.item);
   expect(reread.item?.status).toBe('completed');
   expect(reread.track).toEqual(written.track);
+  expect(reread.exported).toEqual(written.track.hashes);
   expect(reread.track?.cues).toEqual(fixtures.track.cues);
   expect(reread.video).toEqual(fixtures.video);
 });
@@ -274,14 +276,22 @@ test('the installed worker pauses for missing local inputs and settles only a vi
     // An empty input map means the worker lost its inputs: the whole job pauses for the operator.
     await expect.poll(() => command('progress')).toMatchObject({ status: 'auth_required', counts: { pending: 3 } });
 
-    await context.serviceWorkers()[0].evaluate(({ files, cues }) => {
-      const worker = self as unknown as { configureJobs(key: string, files: Record<string, string>): void };
+    await context.serviceWorkers()[0].evaluate(() => {
       self.fetch = async () => { throw new Error('Unexpected request'); };
-      worker.configureJobs('fixture-only', Object.fromEntries(files.map(videoId => [videoId, JSON.stringify({
-        videoId, trackKey: 'local.demo', language: 'fr', captionType: 'manual', translated: false, complete: true, cues,
-      })])));
-    }, { files: [videoId, laterId], cues: track(videoId).cues });
-    await command('resume');
+    });
+    await page.reload();
+    await expect(page.locator('#access')).toContainText('Inputs unavailable');
+    await expect(page.locator('#resume')).toBeDisabled();
+    await page.getByLabel('Data API key').fill('fixture-only');
+    await page.locator('#files').setInputFiles([videoId, laterId].map(id => ({
+      name: id + '.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({
+        videoId: id, trackKey: 'local.demo', language: 'fr', captionType: 'manual', translated: false, complete: true,
+        cues: track(id).cues,
+      })),
+    })));
+    await page.locator('#apply').click();
+    await page.locator('#resume').click();
+    await page.evaluate(storageBundle);
     // A partial map settles only the video without a file; the later authorized video still completes.
     await expect.poll(() => command('progress')).toMatchObject({
       status: 'finished', allSuccessful: false, counts: { completed: 2, needs_review: 1, pending: 0 },
@@ -297,6 +307,187 @@ test('the installed worker pauses for missing local inputs and settles only a vi
     expect(stored.tracks[1]).toBeUndefined();
     expect(stored.tracks[2]).toMatchObject({ source: 'local_import' });
     expect(stored.missing).toMatchObject({ status: 'needs_review', error: { code: 'local_input_missing' } });
+  } finally {
+    await context.close();
+  }
+});
+
+test('dashboard hands off local files privately and rejects a disabled provider', async () => {
+  const { context, page } = await launch();
+  try {
+    await expect(page.locator('#start')).toBeDisabled();
+    const result = await page.evaluate(() => chrome.runtime.sendMessage({
+      type: 'jobs', action: 'start', jobId: 'disabled', channelId: 'UCSYNTHETIC0000000000001',
+      options: { provider: 'transcript_panel', preferredLanguages: [], refreshCompleted: false },
+    }));
+    expect(result).toHaveProperty('error');
+    // YoutubeApi binds fetch when Apply inputs constructs the catalog.
+    const worker = context.serviceWorkers()[0];
+    await worker.evaluate(() => {
+      let first = true;
+      self.fetch = async () => {
+        if (first) {
+          first = false;
+          // A replacement catalog would bind this different response.
+          self.fetch = async () => new Response(null, { status: 403 });
+          await new Promise<void>(resolve => {
+            self.addEventListener('release-catalog', () => resolve(), { once: true });
+            Object.assign(self, { catalogPending: true });
+          });
+          return new Response(null, { status: 404 });
+        }
+        return Response.json({ diagnostic: 'private-response' }, {
+          status: 429, headers: { 'Retry-After': '60' },
+        });
+      };
+    });
+    await page.getByLabel('Data API key').fill('fixture-only');
+    await page.locator('#files').setInputFiles({
+      name: 'EXAMPLE0001.json', mimeType: 'application/json', buffer: Buffer.from('{}'),
+    });
+    await page.getByRole('button', { name: 'Apply inputs' }).click();
+    await expect(page.locator('#notice')).toBeEmpty();
+    await expect(page.locator('#access')).toContainText('ready');
+    await expect(page.locator('#key')).toHaveValue('');
+    await expect(page.locator('#files')).toHaveValue('');
+    await expect(page.locator('#start')).toBeEnabled();
+    await expect(page.locator('#summary')).toContainText('No saved');
+    await page.locator('#channel').fill('https://www.youtube.com/@synthetic');
+    await page.locator('#start').click();
+    await expect.poll(() => worker.evaluate(() => 'catalogPending' in self)).toBe(true);
+    const other = await context.newPage();
+    await other.goto(page.url());
+    await other.getByLabel('Data API key').fill('other-fixture');
+    await other.locator('#files').setInputFiles({
+      name: 'EXAMPLE0002.json', mimeType: 'application/json', buffer: Buffer.from('{}'),
+    });
+    await other.getByRole('button', { name: 'Apply inputs' }).click();
+    await expect(other.locator('#notice')).toContainText('Inputs unchanged');
+    await worker.evaluate(() => { self.dispatchEvent(new Event('release-catalog')); });
+    await expect(page.locator('#notice')).toContainText('did not return this channel');
+    await expect(page.locator('#summary')).toContainText('No saved');
+    await page.locator('#start').click();
+    await expect(page.locator('#notice')).toContainText('Retry after');
+    await expect(page.locator('body')).not.toContainText('private-response');
+    await page.evaluate(async entry => {
+      const store = await TubeCorpusStorage.openCorpusStore({ indexedDB });
+      await store.importJob('restricted', entry, {
+        provider: 'local_import', preferredLanguages: [], refreshCompleted: false,
+      });
+      await store.setJobStatus('restricted', 'paused');
+      store.close();
+    }, video('EXAMPLE0001', { availability: 'restricted', metadata: null }));
+    await page.locator('#refresh').click();
+    await expect(page.locator('tbody')).toContainText('Stop until access is authorized');
+    await page.locator('#cancel').click();
+    await expect(page.locator('#summary')).toContainText('cancelled');
+  } finally {
+    await context.close();
+  }
+});
+
+test('dashboard recovers, retries a selection, rescans and writes exact local files', async () => {
+  test.setTimeout(75_000);
+  const demo = join(profileDir, 'demo');
+  await build({ mode: 'jobs-demo', logLevel: 'silent', build: { outDir: demo } });
+  await copyFile(join(extensionPath, 'content.js'), join(demo, 'content.js'));
+  const { context, page } = await launch(demo);
+  const requests: string[] = [];
+  const downloads: string[] = [];
+  context.on('request', request => { if (/^https?:/.test(request.url())) requests.push(request.url()); });
+  page.on('download', d => downloads.push(d.suggestedFilename()));
+  const click = (name: string) => page.getByRole('button', { name, exact: true }).click();
+  const summary = (text: string) => expect(page.locator('#summary')).toContainText(text, { timeout: 18_000 });
+  try {
+    await page.getByLabel('Channel URL, handle or ID').fill('@synthetic');
+    await page.getByLabel('Test first 10 videos').check();
+    await page.locator('#start').focus();
+    await page.keyboard.press('Enter');
+    await summary('3 unique videos');
+    await expect(page.locator('#start')).toBeDisabled();
+    expect(await page.evaluate(() => chrome.runtime.sendMessage({
+      type: 'jobs', action: 'launch', jobId: 'second-launch', input: '@synthetic', individual: false,
+      options: { provider: 'synthetic', preferredLanguages: [], refreshCompleted: false },
+    }))).toMatchObject({ error: 'conflict' });
+    await click('Pause');
+    await summary('paused');
+    const checkpoint = await page.locator('#summary').textContent();
+    await page.reload();
+    await summary('paused');
+    expect(await page.locator('#summary').textContent()).toBe(checkpoint);
+    await click('Resume');
+    await summary('auth_required');
+    await expect(page.locator('#recovery')).toContainText('without signing in');
+    await click('Resume');
+    await summary('finished');
+    await summary('Partial coverage');
+    await summary('2 completed · 1 unresolved');
+    await click('Retry DEMOVID0003');
+    await summary('Limited run');
+    await summary('finished');
+    await summary('1 completed');
+    const history = page.getByLabel('Collection history');
+    const retryId = await history.inputValue();
+    await click('Rescan for new videos');
+    await summary('6 unique videos');
+    await summary('Complete coverage');
+    await expect(page.getByText(/reused/)).toHaveCount(3);
+    expect(downloads).toEqual([]);
+    const pending = page.waitForEvent('download');
+    await click('Download Markdown DEMOVID0001');
+    const file = await pending;
+    expect(file.suggestedFilename()).toBe('2026-09-15_DEMOVID0001.md');
+    await page.evaluate(() => {
+      window.showDirectoryPicker = () => navigator.storage.getDirectory();
+    });
+    const rescanId = await history.inputValue();
+    const rejected = await page.evaluateHandle(() => {
+      const reads: string[] = [];
+      const send = chrome.runtime.sendMessage;
+      chrome.runtime.sendMessage = new Proxy(send, {
+        apply(target, receiver, args) {
+          if (args[0]?.action !== 'dashboard') return Reflect.apply(target, receiver, args);
+          reads.push(args[0].jobId);
+          if (reads.length === 2) chrome.runtime.sendMessage = send;
+          return Promise.reject(new Error('Simulated read failure'));
+        },
+      });
+      return reads;
+    });
+    await history.selectOption(retryId);
+    await expect(page.locator('#notice')).toContainText('Operation failed');
+    expect(await rejected.jsonValue()).toEqual([retryId, rescanId]);
+    expect.soft(await history.inputValue()).toBe(rescanId);
+    await summary('Complete coverage');
+    await expect(page.locator('tbody tr')).toHaveCount(6);
+    await expect(page.getByRole('button', { name: 'Cancel', exact: true })).toBeDisabled();
+    await click('Export folder');
+    await expect(page.locator('#notice')).toContainText('6 documents · 0 invalid');
+    const folder = (await page.locator('#notice').textContent())!.split(' in ').pop()!;
+    await page.evaluate(storageBundle);
+    const bytes = await page.evaluate(async folder => {
+      const root = await (await navigator.storage.getDirectory()).getDirectoryHandle(folder);
+      const report = JSON.parse(await (await (await root.getFileHandle('coverage.json')).getFile()).text());
+      const dir = await (await root.getDirectoryHandle('youtube')).getDirectoryHandle(report.channelId);
+      const store = await TubeCorpusStorage.openCorpusStore({ indexedDB });
+      const results = [];
+      for (const doc of report.documents) {
+        const expected = await store.exportMarkdown(doc.videoId, 'default');
+        const actual = await (await (await dir.getFileHandle(expected.path.split('/').pop()!)).getFile()).arrayBuffer();
+        if (doc.path !== expected.path || String(new Uint8Array(actual)) !== String(expected.bytes)) throw new Error('Mismatch');
+        results.push([...expected.bytes]);
+      }
+      store.close();
+      return results;
+    }, folder);
+    expect(bytes).toHaveLength(6);
+    expect([...(await readFile(await file.path()))]).toEqual(bytes[0]);
+    expect(requests).toEqual([]);
+    expect(downloads).toHaveLength(1);
+    await page.getByLabel('Individual video URL').fill('https://www.youtube.com/shorts/DEMOVID0001');
+    await click('Start');
+    await summary('Limited run');
+    await summary('1 completed');
   } finally {
     await context.close();
   }

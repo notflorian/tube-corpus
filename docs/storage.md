@@ -2,7 +2,7 @@
 
 The domain model lives in `src/domain/` and the IndexedDB persistence layer in
 `src/storage/`. Storage is independent of Chrome tabs, acquisition providers,
-UI rendering, and Markdown serialization. IndexedDB is the source of truth;
+UI rendering, and authentication. It calls the pure export module before accepting a complete result. IndexedDB is the source of truth;
 no state lives in service-worker globals.
 
 ## Domain records
@@ -24,6 +24,18 @@ videos and may be null otherwise. Storing a video without metadata keeps the
 last known metadata. If a previously accessible video returns partial
 metadata after becoming unavailable or restricted, the store keeps the
 previously known fields that are now unknown.
+
+A discovery entry with unpaired UTF-16 surrogates in the video or channel
+text becomes a metadata error for that item. The rest of the page commits
+normally. The runner also flags affected legacy records for review before
+calling a caption provider. Rescan with corrected metadata to recover.
+When access is restricted, each known field survives until the provider
+supplies its replacement. A malformed legacy field retained for review
+blocks export until corrected, without discarding valid neighboring fields.
+Direct video writes reject malformed Unicode without replacing valid data.
+A legacy track that fails canonical validation during reuse remains stored
+for review. Request a refresh for that video to replace it with a validated
+track. Other eligible videos continue processing.
 
 Cues store `startMs`, nullable `endMs`, and verbatim `text` in source order.
 Offsets are nonnegative safe integers. Start offsets never decrease, and an
@@ -75,8 +87,12 @@ of downgrading it.
 ## Transactions and errors
 
 Each `CorpusStore` write method validates input before opening a
-transaction. Every method does all reads and writes in one transaction with strict durability, and
-resolves only after the commit. Any error aborts and rolls back the whole
+transaction. Related writes use one transaction with strict durability and resolve only
+after commit. Transcript saves, reuse and export read a snapshot, render
+and validate outside IndexedDB, then compare the video and track again
+inside the write transaction. Web Crypto never holds a transaction open.
+A changed snapshot raises `conflict`. Re-read before retrying. Saves also
+check replay receipts and lease ownership again inside that transaction. Any error aborts and rolls back the whole
 transaction. Callers must finish network work before calling the store.
 
 Every failure is a `StorageError` with a stable `code`, such as
@@ -171,10 +187,13 @@ checkpoint in one transaction:
 - An incomplete track never replaces a stored complete track. It is stored
   only when no complete track exists. The item becomes `needs_review` with
   error code `incomplete_transcript`.
-- Content identical to the stored track keeps `updatedAt` and
-  `contentRevision`. Any content change, including a millisecond offset
-  change hidden by rendering, increments `contentRevision` and sets
-  `updatedAt` to the new `extractedAt`, unless the stored value is later.
+- `contentRevision` counts precise changes including millisecond offsets,
+  quality flags and provider `sourceRevision`. Extraction time and extractor
+  version alone change neither revision nor canonical `updatedAt`.
+- `updatedAt` starts at extraction time. Canonical track changes use the
+  new extraction time. Metadata changes use the store clock. For a tied
+  or older clock, advance to the next millisecond after the previous value.
+  Changes hidden by canonical normalization preserve the timestamp.
 - Successful saves record the accepting owner and an internal fingerprint of the precise
   source content on the job item. Repeating the same claim and content
   returns `duplicate: true` and the currently stored track, even after a
@@ -189,14 +208,29 @@ checkpoint in one transaction:
 tracks untouched. `retryAt` is required for `retryable_error`, optional for
 `deferred_live`, and not allowed for other outcomes.
 
-## Hashes
+## Hashes and local export
 
-`TranscriptTrack.hashes` holds `content`, `transcript`, and `metadata`
-hashes in the `sha256:<64 hex>` form defined by the
-[canonical Markdown format](transcript-markdown-format.md), or null. Only
-the future renderer computes them; the store never generates placeholder
-hashes. Every save stores the hashes supplied with the track, so a hash
-computed for earlier content or metadata is never carried forward.
-`contentRevision`
-and `sourceRevision` track precise source changes independently of the
-rendered hash.
+`TranscriptTrack.hashes` caches the three [canonical hashes](transcript-markdown-format.md)
+for this track as the default document. Incoming hashes are never trusted.
+A change to the canonical video fields, description or chapters clears all
+variant caches atomically with the video update. The original cues and
+precise revisions remain intact, including when a shorter duration makes
+a track ineligible. If the rendered seconds are unchanged, tighter
+millisecond bounds clear only ineligible caches and preserve `updatedAt`.
+The transaction rechecks the full video and track inputs, ignoring only
+the derived hashes that a concurrent export can populate. Null hashes
+mean that validation is needed.
+
+Schema 2 needs no migration. Saving a complete result, reusing a compatible
+track or exporting it as the default validates the serialized bytes and
+fills missing hashes, including legacy nulls. The first backfill preserves
+the recorded timestamp when the source has not changed. Failed validation
+cannot commit a replacement track or a successful checkpoint. Incomplete
+results have no canonical export.
+
+Call `await store.exportMarkdown(videoId, trackKey)` for the default track
+or pass `true` as the third argument for an additional track. The result
+contains `path`, `documentId`, UTF-8 `bytes` and `hashes`. Additional exports
+have a separate identity and never replace the default cache. Documents
+are assembled in memory on demand. No file is written automatically.
+See the [local example](development.md#inspect-a-canonical-export).

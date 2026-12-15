@@ -2,6 +2,7 @@ import { IDBFactory, IDBObjectStore } from 'fake-indexeddb';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { installCoordinator } from '../../src/background/coordinator';
 import type { TranscriptTrackInput, VideoAvailability } from '../../src/domain/records';
+import { exportCollection, singleDocument } from '../../src/export/collection';
 import { JobRunner } from '../../src/jobs/runner';
 import type { CaptionProvider, CaptionResult } from '../../src/providers/caption-contract';
 import { CatalogDiscovery } from '../../src/providers/catalog-discovery';
@@ -9,7 +10,7 @@ import { CatalogError } from '../../src/providers/catalog-error';
 import { YoutubeCaptionProvider } from '../../src/providers/youtube-captions';
 import { YoutubeCatalog, type CatalogProvider } from '../../src/providers/youtube-catalog';
 import { openCorpusStore, type CorpusStore } from '../../src/storage/corpus-store';
-import { channel, channelId, track, video } from '../fixtures/records';
+import { channel, channelId, otherChannelId, track, video } from '../fixtures/records';
 import { catalogVideoId as id, uploadsPlaylistId, youtubeCatalogFixture } from '../fixtures/youtube-catalog';
 
 const options = { provider: 'synthetic' as const, preferredLanguages: ['fr'], refreshCompleted: false };
@@ -21,7 +22,7 @@ function success(videoId: string, changes: Partial<TranscriptTrackInput> = {}): 
   return {
     status: 'success', evidence: 'authorized_import', track: track(videoId, changes),
     selection: {
-      requestedLanguage: null, actualLanguage: 'fr', reason: 'original_language', match: 'exact', fallback: false,
+      requestedLanguage: null, actualLanguage: changes.language ?? 'fr', reason: 'original_language', match: 'exact', fallback: false,
     },
   };
 }
@@ -288,6 +289,7 @@ describe('cooperative controls', () => {
     let locked = false;
     vi.stubGlobal('navigator', { locks: {
       async request(_name: string, _options: unknown, run: (lock: object | null) => Promise<void>) {
+        if (_name === 'job-command') return run({});
         if (locked) return run(null);
         locked = true;
         try { await run({}); } finally { locked = false; }
@@ -297,7 +299,7 @@ describe('cooperative controls', () => {
       installCoordinator(connection => {
         connections.push(connection);
         return worker(connection);
-      });
+      }, 'synthetic', () => true);
       const receive = messages.mock.lastCall![0];
       return (action: string) => new Promise(resolve =>
         receive({ type: 'jobs', action, jobId: job }, { id: 'test', url: 'dashboard.html' }, resolve));
@@ -833,9 +835,11 @@ describe('inventory, reuse and content integrity', () => {
     });
   });
 
-  it('acquires just three new IDs, then refreshes one ID and retains millisecond-only changes', async () => {
+  it('acquires just three new IDs, then refreshes one ID and distinguishes content updates from language changes', async () => {
     pages = [[first, second]];
-    await discover();
+    const trackKey = 'local.demo';
+    acquire.mockResolvedValueOnce(success(first, { trackKey }));
+    await runner.start(job, channelId, { ...options, requestedLanguage: 'fr' });
     await finish();
     pages = [[first, second], [second, id(3), id(4), id(5)]];
     await runner.start('incremental', channelId, options);
@@ -848,7 +852,110 @@ describe('inventory, reuse and content integrity', () => {
     expect((await finish('selective')).allSuccessful).toBe(true);
     expect(calls()).toEqual([first, second, id(3), id(4), id(5), second]);
     expect(await store.getTrack(second, 'default')).toMatchObject({ contentRevision: 2, cues });
-    expect(await store.getTrack(first, 'default')).toMatchObject({ contentRevision: 1 });
+    expect(await store.getTrack(first, trackKey)).toMatchObject({ contentRevision: 1 });
+    expect(await singleDocument(store, job, second)).toEqual(await store.exportMarkdown(second, 'default'));
+
+    const flexible = { ...options, requestedLanguage: 'fr', allowFallback: true };
+    await runner.start('flexible', channelId, flexible);
+    expect((await finish('flexible')).languageFallbacks).toBe(0);
+    pages = [[first]];
+    acquire.mockResolvedValueOnce(success(first, { trackKey, language: 'en', originalLanguage: 'en' }));
+    await runner.start('english', channelId, { ...options, refreshCompleted: true });
+    expect((await finish('english')).allSuccessful).toBe(true);
+    expect(await singleDocument(store, 'english', first)).toEqual(await store.exportMarkdown(first, trackKey));
+    expect(await store.listJobItems(job, 'completed')).toHaveLength(2);
+    expect((await runner.dashboard(job)).current).toMatchObject({
+      allSuccessful: false, settled: 2, counts: { completed: 1, needs_review: 1 },
+      rows: [
+        { videoId: first, status: 'needs_review', reason: 'selection_changed', track: null },
+        { videoId: second, status: 'completed', track: { language: 'fr' } },
+      ],
+    });
+    await expect(singleDocument(store, job, first)).rejects.toMatchObject({ code: 'identity_mismatch' });
+    await expect(singleDocument(store, 'incremental', first)).rejects.toMatchObject({ code: 'identity_mismatch' });
+    const paths: string[] = [];
+    const report = await exportCollection(store, job, false, async path => { paths.push(path); });
+    expect(report).toMatchObject({
+      partial: true, discovered: 2, settled: 2, counts: { completed: 1, needs_review: 1 },
+      exportedVideos: 1, exportedDocuments: 1, unresolved: 1,
+      invalid: [{ videoId: first, alternate: false, reason: 'selection_changed' }],
+    });
+    expect(paths).toEqual([(await singleDocument(store, job, second)).path, 'coverage.json']);
+
+    const snapshot = store.snapshot.bind(store);
+    vi.spyOn(store, 'snapshot').mockImplementation(async jobId => {
+      const legacy = await snapshot(jobId);
+      for (const item of legacy.items) delete item.selectedTrack;
+      return legacy;
+    });
+    await expect(singleDocument(store, job, first)).rejects.toMatchObject({ code: 'identity_mismatch' });
+    await expect.soft(singleDocument(store, 'flexible', first)).rejects.toMatchObject({ code: 'identity_mismatch' });
+
+    await runner.start('fallback', channelId, flexible);
+    expect((await finish('fallback')).languageFallbacks).toBe(1);
+    expect(await singleDocument(store, 'fallback', first)).toEqual(await store.exportMarkdown(first, trackKey));
+
+    const checkpoint = await snapshot(job);
+    acquire.mockResolvedValueOnce(success(first, { trackKey, language: 'fr-CA', originalLanguage: 'fr-CA' }));
+    await runner.start('regional', channelId, { ...options, refreshCompleted: true });
+    expect((await finish('regional')).allSuccessful).toBe(true);
+    await expect(singleDocument(store, 'fallback', first)).rejects.toMatchObject({ code: 'identity_mismatch' });
+    expect((await runner.dashboard(job)).current).toMatchObject({
+      allSuccessful: false, counts: { completed: 1, needs_review: 1 },
+      rows: [
+        { videoId: first, status: 'needs_review', reason: 'selection_changed', track: null },
+        { videoId: second, status: 'completed', track: { language: 'fr' } },
+      ],
+    });
+    await expect(singleDocument(store, job, first)).rejects.toMatchObject({ code: 'identity_mismatch' });
+    expect(await exportCollection(store, job, false, async () => {})).toMatchObject(report);
+    expect(await snapshot(job)).toEqual(checkpoint);
+  });
+
+  it('excludes every track reassigned to another channel while exporting the remaining video', async () => {
+    pages = [[first, second]];
+    await discover();
+    expect((await finish()).allSuccessful).toBe(true);
+    pages = [[first]];
+    acquire.mockResolvedValueOnce(success(first, { trackKey: 'other' }));
+    await runner.start('alternate', channelId, { ...options, refreshCompleted: true });
+    await finish('alternate');
+    await store.importJob('reassigned', video(first, {
+      channel: { ...channel, channelId: otherChannelId, url: `https://www.youtube.com/channel/${otherChannelId}` },
+    }), options);
+    const tracks = await store.listTracksByVideo(first);
+    expect(tracks).toHaveLength(2);
+    expect((await runner.dashboard(job)).current).toMatchObject({
+      allSuccessful: false, settled: 2, counts: { completed: 1, needs_review: 1 },
+      rows: [
+        { videoId: first, status: 'needs_review', reason: 'selection_changed', track: null },
+        { videoId: second, status: 'completed' },
+      ],
+    });
+    await expect(singleDocument(store, job, first)).rejects.toMatchObject({ code: 'identity_mismatch' });
+    const paths: string[] = [];
+    const report = await exportCollection(store, job, true, async path => { paths.push(path); });
+    expect(report).toMatchObject({
+      partial: true, discovered: 2, settled: 2, counts: { completed: 1, needs_review: 1 },
+      exportedVideos: 1, exportedDocuments: 1, unresolved: 1,
+      invalid: [
+        { videoId: first, alternate: false, reason: 'selection_changed' },
+        { videoId: first, alternate: true, reason: 'selection_changed' },
+      ],
+    });
+    expect(paths).toEqual([(await singleDocument(store, job, second)).path, 'coverage.json']);
+
+    const snapshot = await store.snapshot(job);
+    snapshot.items[0].trackKey = null;
+    vi.spyOn(store, 'snapshot').mockResolvedValueOnce(snapshot);
+    expect(await exportCollection(store, job, true, async () => {})).toMatchObject({
+      exportedDocuments: 1, invalid: [
+        { videoId: first, reason: 'missing_selection' },
+        { videoId: first, alternate: true, reason: 'selection_changed' },
+        { videoId: first, alternate: true, reason: 'selection_changed' },
+      ],
+    });
+    expect(await store.listTracksByVideo(first)).toEqual(tracks);
     expect(await store.listJobItems(job, 'completed')).toHaveLength(2);
   });
 
@@ -867,35 +974,90 @@ describe('inventory, reuse and content integrity', () => {
     expect(acquire.mock.calls[0][1].preferredLanguages).toEqual(['fr']);
   });
 
-  it('rejects reuse when a rescan shortens the video below a stored cue', async () => {
+  it('checks chapter bounds without rewriting the completed track on dashboard reads', async () => {
     await discover();
     await finish();
-    const original = await store.getTrack(first, 'default');
+    const current = video(first);
+    current.metadata!.chapters = [{ startMs: 5_251, title: 'End' }];
+    await store.putVideo(current);
+    const stored = await store.getTrack(first, 'default');
+    expect((await runner.dashboard(job)).current).toMatchObject({
+      allSuccessful: false, rows: [{ status: 'needs_review', reason: 'invalid_input', track: null, retryable: false }],
+    });
+    current.metadata!.chapters[0].startMs--;
+    await store.putVideo(current);
+    expect((await runner.dashboard(job)).current).toMatchObject({
+      allSuccessful: true, rows: [{ status: 'completed', track: { language: 'fr' } }],
+    });
+    expect(await store.getTrack(first, 'default')).toEqual(stored);
+  });
+
+  it('rejects reuse when a rescan shortens the video below a stored cue', async () => {
+    const { cues } = track(first);
+    cues[3].endMs = 5_200;
+    acquire.mockResolvedValueOnce(success(first, { cues }));
+    await discover();
+    await finish();
+    const original = (await store.getTrack(first, 'default'))!;
+    const shorter = video(first);
+    shorter.metadata!.durationMs = 5_200;
+    await store.putVideo(shorter);
+    expect(await store.getTrack(first, 'default')).toEqual(original);
+    shorter.metadata!.durationMs = 5_199;
+    await store.putVideo(shorter);
+    expect(await store.getTrack(first, 'default')).toEqual({
+      ...original, hashes: { content: null, metadata: null, transcript: null },
+    });
+    await expect(store.exportMarkdown(first, 'default')).rejects.toMatchObject({ code: 'invalid_input' });
     vi.spyOn(catalog, 'getVideos').mockResolvedValue([video(first, {
       metadata: { ...video(first).metadata!, durationMs: 3_000 },
     })]);
     await runner.start('shorter', channelId, options);
     expect(await finish('shorter')).toMatchObject({ allSuccessful: false, counts: { needs_review: 1 } });
     expect(calls()).toEqual([first]);
-    expect(await store.getTrack(first, 'default')).toEqual(original);
+    expect(await store.getTrack(first, 'default')).toEqual({
+      ...original, updatedAt: expect.any(String), hashes: { content: null, metadata: null, transcript: null },
+    });
+    await expect(store.exportMarkdown(first, 'default')).rejects.toMatchObject({ code: 'invalid_input' });
+    const checkpoint = await store.getJobItem(job, first);
+    expect((await runner.dashboard(job)).current).toMatchObject({
+      allSuccessful: false, settled: 1, counts: { completed: 0, needs_review: 1 },
+      rows: [{ videoId: first, status: 'needs_review', reason: 'invalid_input', track: null, retryable: false }],
+    });
+    await expect(singleDocument(store, job, first)).rejects.toMatchObject({ code: 'invalid_input' });
+    const paths: string[] = [];
+    expect(await exportCollection(store, job, false, async path => { paths.push(path); })).toMatchObject({
+      partial: true, discovered: 1, settled: 1, counts: { completed: 0, needs_review: 1 },
+      exportedVideos: 0, exportedDocuments: 0, unresolved: 1,
+      inventory: [{ videoId: first, status: 'needs_review', reason: 'invalid_input' }],
+      invalid: [{ videoId: first, alternate: false, reason: 'invalid_input' }],
+    });
+    expect(paths).toEqual(['coverage.json']);
+    expect(await store.getJobItem(job, first)).toEqual(checkpoint);
   });
 
-  it('preserves a complete track when language policy is incompatible or a refresh is incomplete', async () => {
+  it.each([
+    ['incomplete', { complete: false }],
+    ['malformed', { cues: [{ text: 'Broken \ud800', startMs: 0, endMs: null }] }],
+  ] satisfies [string, Partial<TranscriptTrackInput>][])('keeps the previous track and continues after refresh (%s)', async (status, changes) => {
     await discover();
     await finish();
     const original = await store.getTrack(first, 'default');
     await runner.start('other', channelId, { ...options, requestedLanguage: 'de', allowFallback: false });
     expect((await finish('other')).counts.needs_review).toBe(1);
     expect(acquire).toHaveBeenCalledTimes(1);
-    acquire.mockResolvedValueOnce(success(first, { complete: false }));
+    pages = [[first, second]];
+    acquire.mockResolvedValueOnce(success(first, changes));
     await runner.start('refresh', channelId, { ...options, refreshCompleted: true });
-    expect((await finish('refresh')).counts.needs_review).toBe(1);
+    expect((await finish('refresh')).counts).toMatchObject({ needs_review: 1, completed: 1 });
+    expect((await store.getJobItem('refresh', first))?.error?.code).toBe(status);
+    expect(calls()).toEqual([first, first, second]);
     expect(await store.getTrack(first, 'default')).toEqual(original);
   });
 });
 
 describe('storage and provider boundaries', () => {
-  it('upgrades a populated v1 store without auto-running legacy jobs and reuses a compatible track', async () => {
+  it('upgrades v1 without auto-running legacy jobs, isolates a malformed track and repairs it on refresh', async () => {
     store.close();
     db = new IDBFactory();
     const legacy = {
@@ -904,7 +1066,9 @@ describe('storage and provider boundaries', () => {
       discovery: { cursor: 'old-page', complete: false },
       createdAt: new Date(clock).toISOString(), updatedAt: new Date(clock).toISOString(),
     };
-    const previous = { ...track(first), updatedAt: legacy.updatedAt, contentRevision: 7 };
+    const previous = { ...track(second), updatedAt: legacy.updatedAt, contentRevision: 7 };
+    const broken = { ...track(first), updatedAt: legacy.updatedAt, contentRevision: 4 };
+    broken.cues[0].text = 'Broken \ud800';
     await new Promise<void>((resolve, reject) => {
       const open = db.open('tube-corpus', 1);
       open.onupgradeneeded = () => {
@@ -912,10 +1076,12 @@ describe('storage and provider boundaries', () => {
         database.createObjectStore('channels', { keyPath: 'channelId' }).put(channel);
         const videos = database.createObjectStore('videos', { keyPath: 'videoId' });
         videos.createIndex('byChannelId', 'channel.channelId');
+        videos.put(video(second));
         videos.put(video(first));
         const tracks = database.createObjectStore('tracks', { keyPath: ['videoId', 'trackKey'] });
         tracks.createIndex('byVideoId', 'videoId');
         tracks.put(previous);
+        tracks.put(broken);
         const jobs = database.createObjectStore('jobs', { keyPath: 'jobId' });
         jobs.createIndex('byChannelId', 'channelId');
         jobs.createIndex('byStatus', 'status');
@@ -925,7 +1091,7 @@ describe('storage and provider boundaries', () => {
         items.createIndex('byJobIdAndStatus', ['jobId', 'status']);
         items.createIndex('byVideoId', 'videoId');
         items.put({
-          jobId: legacy.jobId, videoId: first, status: 'completed', attempts: 1, generation: 1,
+          jobId: legacy.jobId, videoId: second, status: 'completed', attempts: 1, generation: 1,
           lease: null, retryAt: null, error: null, trackKey: previous.trackKey, updatedAt: legacy.updatedAt,
         });
       };
@@ -936,11 +1102,22 @@ describe('storage and provider boundaries', () => {
       };
     });
     await restart();
+    pages = [[first, second]];
     await discover();
-    expect((await finish()).counts.completed).toBe(1);
+    expect((await finish()).counts).toMatchObject({ completed: 1, needs_review: 1 });
     expect(acquire).not.toHaveBeenCalled();
+    expect(await store.getTrack(first, 'default')).toEqual(broken);
     expect(await store.getJob(legacy.jobId)).toEqual(legacy);
-    expect(await store.getTrack(first, 'default')).toEqual(previous);
+    const refreshed = await store.getTrack(second, 'default');
+    expect(refreshed).toEqual({ ...previous, hashes: (await store.exportMarkdown(second, 'default')).hashes });
+    expect(refreshed?.hashes.content).toMatch(/^sha256:[a-f0-9]{64}$/);
+
+    await runner.start('repair', channelId, { ...options, refreshVideoIds: [first] });
+    expect((await finish('repair')).allSuccessful).toBe(true);
+    expect(calls()).toEqual([first]);
+    const repaired = await store.getTrack(first, 'default');
+    expect(repaired).toMatchObject({ contentRevision: 5, cues: track(first).cues });
+    expect(repaired?.hashes).toEqual((await store.exportMarkdown(first, 'default')).hashes);
   });
 
   it('does not silently replace a completed track from another provider', async () => {
@@ -1253,4 +1430,85 @@ it.each(interruptions)('persists HTTP Retry-After across restart with %s', async
   expect(await runner.step()).toBe(deadline);
   expect(fetcher).toHaveBeenCalledTimes(1);
   expect(JSON.stringify(await store.snapshot(job))).not.toContain('fixture-only');
+});
+
+it('recomputes metadata on reuse without reacquisition or a new precise revision', async () => {
+  await discover();
+  await finish();
+  const previous = (await store.getTrack(first, 'default'))!;
+  clock += 10_000;
+  const changed = video(first);
+  changed.metadata!.title = 'Revised title';
+  vi.spyOn(catalog, 'getVideos').mockResolvedValue([changed]);
+  await runner.start('metadata', channelId, options);
+  expect((await finish('metadata')).allSuccessful).toBe(true);
+  const updated = (await store.getTrack(first, 'default'))!;
+  expect(updated.hashes.metadata).not.toBeNull();
+  expect(updated.hashes.metadata).not.toBe(previous.hashes.metadata);
+  expect(updated.hashes.content).not.toBe(previous.hashes.content);
+  expect(updated.hashes.transcript).toBe(previous.hashes.transcript);
+  expect(updated.contentRevision).toBe(previous.contentRevision);
+  expect(Date.parse(updated.updatedAt)).toBeGreaterThan(Date.parse(previous.updatedAt));
+  expect(calls()).toEqual([first]);
+});
+
+it('isolates malformed Unicode in new and refreshed videos without stalling their page', async () => {
+  await discover();
+  await finish();
+  const original = await store.getTrack(first, 'default');
+  const malformed = video(first);
+  malformed.metadata!.description = { status: 'available', text: 'Broken \ud83d' };
+  const brokenTitle = video(second);
+  brokenTitle.metadata!.title = 'Title \ud83d';
+  const healthy = video(id(3));
+  healthy.metadata!.title = 'Healthy \u{1f600}';
+  pages = [[first, second, id(3)]];
+  vi.spyOn(catalog, 'getVideos').mockResolvedValue([malformed, brokenTitle, healthy]);
+  await runner.start('mixed', channelId, { ...options, refreshCompleted: true });
+  await runner.step();
+  expect(await runner.progress('mixed')).toMatchObject({
+    discoveryComplete: true, discovered: 3, counts: { needs_review: 2, pending: 1 },
+  });
+  expect(await finish('mixed')).toMatchObject({ status: 'finished', counts: { needs_review: 2, completed: 1 } });
+  expect(calls()).toEqual([first, id(3)]);
+  expect(await store.getTrack(first, 'default')).toEqual(original);
+  expect((await store.getVideo(first))?.metadata).toEqual(video(first).metadata);
+  expect(await store.getVideo(second)).toMatchObject({ availability: 'metadata_error', metadata: null });
+});
+
+it('settles a legacy item with invalid text before acquisition and permits a corrected rescan', async () => {
+  await discover();
+  const bad = video(first);
+  bad.channel = { ...channel, name: 'Broken \udc00' };
+  await expect(store.putVideo(bad)).rejects.toMatchObject({ code: 'invalid_input' });
+  await new Promise<void>((resolve, reject) => {
+    const open = db.open('tube-corpus');
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const tx = open.result.transaction('videos', 'readwrite');
+      tx.objectStore('videos').put(bad);
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(tx.error);
+      open.result.close();
+    };
+  });
+  await restart();
+  expect((await finish()).counts.needs_review).toBe(1);
+  expect(acquire).not.toHaveBeenCalled();
+  await runner.start('corrected', channelId, options);
+  expect((await finish('corrected')).allSuccessful).toBe(true);
+  expect(calls()).toEqual([first]);
+});
+
+it('keeps the catalog cooldown across a restart even when resolution created no job', async () => {
+  const retryAt = clock + 10_000;
+  const resolve = vi.spyOn(catalog, 'resolveChannel').mockRejectedValueOnce(new CatalogError('rate_limited', retryAt));
+  await expect(runner.launch(job, '@synthetic', false, options)).rejects.toMatchObject({ retryAt });
+  await restart();
+  await expect(runner.launch(job, '@synthetic', false, options)).rejects.toMatchObject({ retryAt });
+  expect(resolve).toHaveBeenCalledTimes(1);
+  expect(await runner.listJobs()).toEqual([]);
+  clock = retryAt;
+  await runner.launch(job, '@synthetic', false, options);
+  expect(await store.getJob(job)).toMatchObject({ channelId, status: 'running' });
 });

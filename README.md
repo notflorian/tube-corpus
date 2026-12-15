@@ -2,12 +2,39 @@
 
 Tube Corpus is a local-first Manifest V3 extension for Chromium-based desktop
 browsers. It collects timestamped YouTube transcripts with video metadata
-and exports them as Markdown. The
-current build opens a dashboard with a manual session preflight and a
-synthetic transcript proof, plus single-track acquisition from authorized files or
-an explicitly configured Google OAuth client. A visible transcript-panel
-adapter runs against synthetic pages only. Its live use stays disabled until
-an operator authorizes and validates it.
+and exports them as [canonical Markdown](docs/transcript-markdown-format.md).
+
+## Collect and export
+
+1. [Build and load the extension](docs/development.md#load-in-chrome) with
+   Node.js 24, `npm ci` and `npm run build`. Reload the unpacked extension
+   after upgrading. No new dependency, manifest permission or schema upgrade
+   is required. To try everything offline use the
+   [synthetic walkthrough](docs/jobs.md#how-to-test-happy-path) in a fresh profile.
+2. Open **Extensions → Tube Corpus**. For production batches select authorized
+   [JSON files](docs/captions.md#how-to-test-happy-path), one per video named
+   `VIDEO_ID.json`, and enter a restricted [Data API key](docs/catalog.md#local-configuration)
+   for metadata. Click **Apply inputs**. Only import files you have the right
+   to use. Manual sign-in and Premium grant no caption permissions. OAuth
+   with caption editing rights is available separately in **Acquire one caption track**.
+   The live transcript panel remains disabled.
+3. Enter a channel URL, handle or ID, or provide a single watch, Shorts or
+   live URL to override the channel. Set ordered language hints, an optional
+   requested language and fallback, and optionally limit discovery to ten
+   unique videos. Click **Start**. Uploads, Shorts and replays are included.
+   **Refresh completed tracks on Start** explicitly requests reacquisition.
+4. Use **Pause**, **Resume**, **Cancel** or **Refresh**. Reopening reads progress.
+   If the worker loses configuration, reapply inputs and resume. A missing
+   file in a nonempty selection affects just its video. Supply the corrected
+   set and click **Retry** on that row. A closed run gets a separate limited
+   retry. **Collection history** preserves previous runs. After closure,
+   **Rescan for new videos** scans the full channel using the same language
+   policy and reuses compatible results without downloading them again.
+5. **Download Markdown** saves a selected video. **Export folder** asks for
+   local write access in a desktop Chromium browser with the File System
+   Access API. Choose a local, unsynced folder. Keep the tab open. The
+   [directory archive and report](docs/jobs.md#directory-export) reflect
+   the selected run. Finished processing can still mean partial coverage.
 
 **Browser target.** Chromium is the target platform. Brave on macOS is the
 reference browser for local use and live validation. Load the unpacked build
