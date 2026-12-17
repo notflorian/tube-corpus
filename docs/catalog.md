@@ -16,8 +16,8 @@ supplies the key locally. The provider holds it in memory and sends it via
 credentials and reject redirects. Browser sign-in, Premium, and caption
 authorization are independent of this key.
 
-The current entry points are TypeScript APIs under `src/providers/`. The
-dashboard currently exposes the transcript proof. The
+Use **Apply inputs** in the [dashboard](../README.md#collect-and-export)
+for batch discovery. The standalone TypeScript APIs live under `src/providers/`. The
 [repository's test harness](development.md#test-the-catalog-with-synthetic-data)
 exercises the catalog using deterministic HTTP responses and an isolated
 database, with a synthetic key supplied by the test.

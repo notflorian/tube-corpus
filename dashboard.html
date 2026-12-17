@@ -8,6 +8,57 @@
   <body>
     <main>
       <h1>Tube Corpus</h1>
+      <p>Collect uploads, Shorts and replays into a local Markdown library.</p>
+      <fieldset id="batch" disabled>
+        <legend>Channel collection</legend>
+        <div class="fields">
+          <label>Provider
+            <select id="provider">
+              <option value="local_import">Authorized JSON files</option>
+              <option disabled value="transcript_panel">Visible panel (disabled pending validation)</option>
+              <option disabled value="captions_api">OAuth captions (single track only)</option>
+            </select>
+          </label>
+          <label>Channel URL, handle or ID <input id="channel" placeholder="@example"></label>
+          <label>Individual video URL (overrides channel) <input id="individual" type="url" placeholder="https://www.youtube.com/watch?v=…"></label>
+        </div>
+        <p id="access"></p>
+        <div id="inputs">
+          <p>The Data API key reads metadata. Use only files you may import, named VIDEO_ID.json.
+            Applying inputs replaces the worker’s in-memory selection. Reapply after worker restart.</p>
+          <div class="fields">
+            <label>Data API key <input type="password" autocomplete="off" id="key"></label>
+            <label>Authorized JSON files <input id="files" type="file" multiple accept=".json"></label>
+            <button id="apply">Apply inputs</button>
+          </div>
+        </div>
+        <div class="fields">
+          <label>Preferred languages, in order <input id="languages" value="fr, en"></label>
+          <label>Requested language (optional) <input id="requested" placeholder="fr-CA"></label>
+          <label><input id="fallback" type="checkbox"> Allow language fallback</label>
+          <label><input id="limit" type="checkbox"> Test first 10 videos</label>
+        </div>
+        <label><input id="replace" type="checkbox"> Refresh completed tracks on Start (acquire again)</label>
+        <div class="actions"><button class="primary" id="start">Start</button><button id="refresh">Refresh</button></div>
+        <h2>Activity</h2>
+        <label>Collection history <select id="history"></select></label>
+        <div aria-live="polite" id="summary">Reading local jobs…</div>
+        <p id="recovery"></p>
+        <div class="actions">
+          <button id="pause">Pause</button><button id="resume">Resume</button>
+          <button id="cancel">Cancel</button><button id="rescan">Rescan for new videos</button>
+        </div>
+        <div class="actions">
+          <button id="export" class="primary">Export folder</button>
+          <label><input id="alternates" type="checkbox"> Include other stored tracks for completed videos</label>
+        </div>
+        <div class="scroll">
+          <table hidden><thead><tr><th>Video ID</th><th>State</th><th>Track or reason</th><th>Action</th></tr></thead><tbody></tbody></table>
+        </div>
+      </fieldset>
+      <p role="alert" id="notice"></p>
+      <h2>Manual session check</h2>
+      <p>Sign-in and Premium do not grant API access or caption rights. Official caption downloads require separate OAuth and editing permission.</p>
       <p>Report your YouTube session status after checking the account in this browser profile. This is a manual confirmation.</p>
       <label for="session">Session status</label>
       <select id="session">

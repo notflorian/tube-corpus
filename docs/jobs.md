@@ -1,8 +1,8 @@
 # Sequential channel jobs
 
 The worker processes one catalog page or one video per event. Build with
-Node.js 24 LTS and reload the unpacked extension after upgrading. The only
-new permission is `alarms`. IndexedDB upgrades automatically to
+Node.js 24 LTS and reload the unpacked extension after upgrading. The worker uses
+the existing `alarms` permission and
 [schema 2](storage.md#migrations). Keep a separate profile for synthetic data.
 
 ## Entry points
@@ -11,25 +11,44 @@ new permission is `alarms`. IndexedDB upgrades automatically to
 [caption providers](captions.md#selection-and-runner-integration) keyed by
 transcript source. It accepts a clock and a timeout for testing. The normal
 worker wires the YouTube Data API catalog and authorized JSON local imports.
-Its private integration function `configureJobs(apiKey, filesByVideoId)`
-accepts an in-memory key and a map object of video IDs to authorized JSON
-file text. Supply these through trusted worker code. Keep credentials out
-of messages, console history, builds and persistent storage. Eviction loses
-those inputs. If needed, supply them again and explicitly resume after an
-`invalid_configuration` or `auth_required` pause. An empty file map pauses
-the job as `auth_required`, because the worker lost its inputs. A non-empty
-map that lacks a video settles only that video as `needs_review` with the
-code `local_input_missing`. The job continues with later videos and can
-finish. Supply the file later and use `retry` for that video. No OAuth grant, live
-panel, file picker or batch interface is added. Inject other authorized
-adapters through the typed provider map. An absent adapter pauses as
-`disabled`. There is no provider switching.
+The dashboard transfers a one-use MessagePort directly to the extension
+service worker. The worker checks the dashboard client URL before accepting
+a key and File references on that private port. Ordinary runtime commands
+carry neither credentials nor raw files. Each file is read on demand.
+The filename supplies an independent expected video ID. The adapter verifies
+the JSON identity, metadata and cues. The normalized results persist locally.
+
+**Apply inputs** replaces the in-memory set while idle or paused. If another
+command holds the lock, the worker rejects the change immediately. Wait for
+that command to finish and pause any running collection before trying again.
+The dashboard and worker share a ten-second deadline starting before the
+handshake. The worker discards expired changes before replacing inputs. Reapply
+after worker eviction or browser restart. Missing catalog configuration
+pauses discovery. An empty file map pauses acquisition as `auth_required`.
+A missing or unreadable individual file produces `local_input_missing`.
+Correct the files before retrying. Reopening the dashboard reads the current
+snapshot without issuing a wake or changing the job. Existing worker alarms
+continue independently. The manual session check, OAuth single-track page
+and disabled live panel do not authorize a batch.
 
 Only the extension dashboard can send `chrome.runtime.sendMessage` commands
 with `type: 'jobs'`, an `action` and a `jobId`. The response is a progress
 snapshot or a safe error code. The optional `wake` action needs no ID and
 requests one scheduler step.
 
+- `dashboard` lists runner jobs and reads a selected snapshot. The dashboard
+  checks current tracks one at a time against the recorded language and
+  source. For older rows it uses the available fallback language and job
+  policy. A changed selection appears as `needs_review` with reason
+  `selection_changed`. Start a compatible scan or refresh completed tracks.
+  Each read checks that the video belongs to the job channel and validates
+  cue and chapter bounds without rendering Markdown. Invalid metadata or timing
+  (`invalid_input`), a missing key (`missing_selection`) or a missing record
+  (`not_found`) also appears as `needs_review`. These rows offer neither
+  download nor retry. The original completion checkpoint remains intact.
+- `launch` validates provider availability and resolves a channel through
+  the catalog before starting, or atomically records one resolved video
+  and a limited job. The worker serializes mutations across dashboard tabs.
 - `start` requires a stable `channelId` and `options`. Use a unique opaque
   job ID per scan. Identical launches with the same ID return the existing
   job. Conflicting options fail. The immutable snapshot includes `provider`,
@@ -81,7 +100,7 @@ initial save. A canonical validation failure on reuse, acquisition or
 refresh marks just that item `needs_review` with code `malformed` and
 preserves the previous complete track. Other eligible videos continue.
 
-Startup, installation, extension action, commands and one-shot alarms drive
+Startup, installation, commands and one-shot alarms drive
 recovery. The worker arms a recovery alarm before work and replaces it with
 the next due time or clears it when idle. A separate command alarm protects
 new work against a simultaneous idle wake. Alarm delivery may be delayed.
@@ -134,18 +153,49 @@ reservation is reclaimable on the next wake.
   request. An adapter already listing caption tracks may still start the
   subsequent download. The cancelled job cannot accept that result.
 
+## Directory export
+
+Select a run and choose **Export folder**. A new local directory contains
+`youtube/<channel-id>/<date>_<video-id>.md` and a root `coverage.json`.
+Each completed item selects its default track. The optional other-tracks
+checkbox includes additional stored variants for these videos using the
+renderer’s track-specific suffix. Shared tracks and metadata are the current
+stored versions, not a historical copy. Single and directory downloads
+check the primary selection against the same track used for rendering.
+If the current video belongs to another channel, every requested track
+for that video is rejected as `selection_changed` before rendering. The
+directory export continues with the remaining videos.
+Compatible content updates are included. Changed, missing and invalid
+defaults count as `needs_review` in the inventory and report totals. Requested valid
+alternates are still exported when the default fails validation. They never
+count toward exported videos. The inventory is frozen at export start.
+Pause first for a quiet snapshot.
+
+The report lists discovery scope, filters, per-state counts, every inventory
+row, rejected selections and exported paths, IDs and hashes. Settled excludes
+pending, running and scheduled retries. Unresolved counts videos without an
+exported default. Discovery covers the returned uploads playlist only.
+Complete coverage requires a finished job, exhaustive discovery, an exported
+default for every video and no rejected documents. Even after the last item
+commits, coverage remains partial until the scheduler finishes the job.
+Ten is a cap. A scan reaching the actual end can still be exhaustive.
+
+Files are written sequentially with one rendered document in memory plus
+inventory and report metadata proportional to entry count. No ZIP library,
+network or automatic export is involved. Invalid selections are reported and
+skipped. A collision, storage conflict or write failure aborts the export.
+The report is written last. Discard interrupted directories with no valid
+report and retry in a fresh directory. Single downloads use browser filename
+handling, which may append a suffix if a file already exists.
+
 ## How to test (happy path)
 
-Manual validation is pending. Use only the synthetic build below.
+Manual acceptance is pending requester confirmation.
 
-1. From a clean checkout with Node.js 24 LTS and npm, run `npm ci`, then `npx vite build --mode jobs-demo && npx vite build --config vite.content.config.ts`. Expect an unpacked synthetic extension in `dist/`. No credentials or YouTube traffic are needed.
-2. In a fresh Brave profile open `brave://extensions`, enable **Developer mode**, click **Load unpacked** and select `dist/`. Click **Extensions → Tube Corpus**. In the dashboard open **DevTools → Console** and define the following helper. Expect `undefined`.
-
-   ```js
-   const job = (action, jobId = 'first') => chrome.runtime.sendMessage({type:'jobs',action,jobId,channelId:'UCSYNTHETIC0000000000001',options:{provider:'synthetic',preferredLanguages:[],refreshCompleted:false}})
-   ```
-
-3. Run `await job('start')`, then repeat `await job('progress')` until `auth_required`. The synthetic channel has `DEMOVID0001` through `DEMOVID0003`. Expect one completed and two pending after a simulated authorization interruption on the second video. Do not sign in.
-4. Close the dashboard, quit and restart Brave in the same profile. Reopen **Extensions → Tube Corpus**, open **DevTools → Console** and define the same `const job` again. `await job('progress')` should show the same checkpoint. Run `await job('resume')` and repeat `await job('progress')` until `finished` with three completed.
-5. Run `await job('start','second')`, then repeat `await job('progress','second')` until `finished` with six completed and `allSuccessful: true`. Under **DevTools → Application → IndexedDB → tube-corpus → jobItems**, click **Refresh**. Success means `first` has one attempt for `DEMOVID0001` and only `DEMOVID0004` through `DEMOVID0006` have a non-null `completion` receipt in `second`.
-6. Remove Tube Corpus from `brave://extensions`, discard the test profile and run `npm run build` to restore the normal build.
+1. Use Node.js 24 LTS, npm, a separate fresh desktop Chrome profile and an empty local destination folder. From the branch root run `npm ci`, then `npx vite build --mode jobs-demo && npx vite build --config vite.content.config.ts`. Expect `dist/`. No credentials, sign-in or DevTools are needed.
+2. In `chrome://extensions`, enable **Developer mode**, click **Load unpacked** and select `dist/`. Open **Extensions → Tube Corpus**. Expect **Synthetic demo** and no saved collections.
+3. Enter `@synthetic` in **Channel URL, handle or ID**, keep `fr, en`, check **Test first 10 videos** and click **Start**. As soon as three videos appear, click **Pause** within eight seconds. Expect `paused` and IDs `DEMOVID0001` through `DEMOVID0003`.
+4. Reload the dashboard tab and click **Refresh**. The checkpoint must remain paused. Click **Resume**, wait for `auth_required` on the second video and click **Resume** again without signing in. Expect `finished`, **Partial coverage**, two completed and one unresolved.
+5. Click **Retry** on `DEMOVID0003`. Wait for a limited run with one completed video. Click **Rescan for new videos**. Expect six completed, including three marked `reused` and new IDs `DEMOVID0004` through `DEMOVID0006`.
+6. Click **Download Markdown** on `DEMOVID0001`, then **Export folder** and grant write access to the empty folder. Open the new `tube-corpus-…` directory. Expect six files under `youtube/UCSYNTHETIC0000000000001/`. Compare `2026-09-15_DEMOVID0001.md` with the single download. Both must match, including YAML and timestamped cues. At the root, check `coverage.json` for `discoveryComplete: true`, `exportedDocuments: 6`, `unresolved: 0` and `partial: false`.
+7. Success requires the unchanged paused checkpoint, successful retry, three reused results and six distinct canonical files matching the report. Remove the extension at `chrome://extensions`, discard the test profile and test exports, then run `npm run build` to restore the normal build.

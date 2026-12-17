@@ -35,8 +35,32 @@ import {
 import { check, isNonNegativeSafeInteger, isRecord, toUtcTimestamp, utcTimestampSortKey, ValidationError } from '../domain/validation';
 import { sha256 } from '../export/canonical';
 import { renderMarkdown, trackSource, videoSource } from '../export/markdown';
+import { selectCaptionTrack } from '../providers/caption-contract';
 import { StorageError, toStorageError } from './errors';
 import { openDatabase, type StoreName } from './schema';
+
+interface Selection {
+  job: Pick<Job, 'channelId' | 'options'>;
+  primary?: JobItem;
+}
+
+export function selectionRejection(cause: unknown) {
+  if (cause instanceof StorageError) {
+    if (cause.code === 'identity_mismatch') return 'selection_changed';
+    if (cause.code === 'invalid_input' || cause.code === 'not_found') return cause.code;
+  }
+  throw cause;
+}
+
+function matchesSelection(track: TranscriptTrack, item: JobItem, options: JobOptions) {
+  const selected = item.selectedTrack;
+  const expectedLanguage = item.fallbackLanguage ?? (selected ? undefined : options.requestedLanguage);
+  return track.complete && track.videoId === item.videoId && track.trackKey === item.trackKey
+    && (!selected || (track.language === selected.language && track.source === selected.source))
+    && (expectedLanguage === undefined || track.language === expectedLanguage)
+    && (!options.provider || track.source === options.provider)
+    && selectCaptionTrack([track], null, options).status === 'selected';
+}
 
 export interface CorpusStoreOptions {
   indexedDB: IDBFactory;
@@ -225,6 +249,13 @@ export class CorpusStore {
     return this.read(['tracks'], (tx) => request(tx.objectStore('tracks').get([videoId, trackKey])));
   }
 
+  listTrackKeys(videoId: string) {
+    return this.read(['tracks'], async tx => {
+      const keys = await request(tx.objectStore('tracks').index('byVideoId').getAllKeys(videoId));
+      return keys.map(key => (key as [string, string])[1]);
+    });
+  }
+
   listTracksByVideo(videoId: string): Promise<TranscriptTrack[]> {
     return this.read(['tracks'], (tx) => request(tx.objectStore('tracks').index('byVideoId').getAll(videoId)));
   }
@@ -259,6 +290,45 @@ export class CorpusStore {
       await request(tx.objectStore('jobs').add(job));
     });
     return job;
+  }
+
+  listRunnerJobs() {
+    return this.read(['jobs'], async tx => {
+      const jobs = await request(tx.objectStore('jobs').getAll()) as Job[];
+      return jobs.filter(job => job.options.provider).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    });
+  }
+
+  async extendCatalogDeadline(until: number) {
+    this.validate(() => check(isNonNegativeSafeInteger(until), 'until', 'must be epoch milliseconds'));
+    await this.write(['scheduler'], tx => extendScopeDeadline(tx, 'catalog', until));
+  }
+
+  catalogDeadline() {
+    return this.read(['scheduler'], async tx =>
+      (await request(tx.objectStore('scheduler').get('catalog')) as number | undefined) ?? 0);
+  }
+
+  /** Publish a resolved single-video job and its limited inventory together. */
+  async importJob(jobId: string, input: Video, options: Job['options']) {
+    const video = this.validate(() => {
+      const parsed = parseVideo(input);
+      check(isOpaqueId(jobId) && options.provider && hasWellFormedVideoText(parsed), 'import', 'requires valid inputs');
+      return parsed;
+    });
+    const now = this.timestamp();
+    const job: Job = {
+      jobId, channelId: video.channel.channelId, status: 'running',
+      options: this.validate(() => parseJobOptions({ ...options, limit: 1 })),
+      createdAt: now, updatedAt: now, error: null,
+      discovery: { cursor: null, complete: false, limited: true, revision: 0 },
+    };
+    await this.write(['channels', 'videos', 'tracks', 'jobs', 'jobItems'], async tx => {
+      await request(tx.objectStore('channels').put(video.channel));
+      await upsertVideo(tx, video, now);
+      await request(tx.objectStore('jobs').add(job));
+      await request(tx.objectStore('jobItems').add(newItem(jobId, video, now)));
+    });
   }
 
   getJob(jobId: string): Promise<Job | undefined> {
@@ -602,16 +672,32 @@ export class CorpusStore {
     });
   }
 
-  /** Web Crypto runs between transactions. Recheck both inputs before publishing its result. */
-  private async prepareExport(videoId: string, trackKey: string, additionalTrack = false) {
+  /** Read both inputs together without rendering or writing cached hashes during dashboard polling. */
+  async readExportSource(videoId: string, trackKey: string, selection?: Selection) {
     const source = await this.read(['videos', 'tracks'], tx => readSource(tx, videoId, trackKey));
     if (!source.track) throw new StorageError('not_found', 'The track is missing.');
-    const document = await checkedDocument(source.video, source.track, additionalTrack);
-    return { source: { video: source.video, track: source.track }, document, additionalTrack };
+    if (selection && source.video.channel.channelId !== selection.job.channelId) {
+      throw new StorageError('identity_mismatch', 'The stored video no longer belongs to the job channel.');
+    }
+    if (selection?.primary && !matchesSelection(source.track, selection.primary, selection.job.options)) {
+      throw new StorageError('identity_mismatch', 'The stored track no longer matches the job selection.');
+    }
+    const { video, track } = source;
+    if (!video.metadata || !hasWellFormedVideoText(video) || !fitsVideo(track, video) || !chaptersFitDuration(video)) {
+      throw new StorageError('invalid_input', 'The current video metadata is incompatible with the track.');
+    }
+    return { video, track };
   }
 
-  async exportMarkdown(videoId: string, trackKey: string, additionalTrack = false) {
-    const prepared = await this.prepareExport(videoId, trackKey, additionalTrack);
+  /** Web Crypto runs between transactions. Recheck both inputs before publishing its result. */
+  private async prepareExport(videoId: string, trackKey: string, additionalTrack = false, selection?: Selection) {
+    const source = await this.readExportSource(videoId, trackKey, selection);
+    const document = await checkedDocument(source.video, source.track, additionalTrack);
+    return { source, document, additionalTrack };
+  }
+
+  async exportMarkdown(videoId: string, trackKey: string, additionalTrack = false, selection?: Selection) {
+    const prepared = await this.prepareExport(videoId, trackKey, additionalTrack, selection);
     await this.write(['videos', 'tracks'], tx => cacheExport(tx, prepared));
     return prepared.document;
   }
@@ -638,6 +724,7 @@ export class CorpusStore {
       }
       await request(tx.objectStore('jobItems').put({
         ...item, status: 'completed', lease: null, trackKey: stored.trackKey, error: null,
+        selectedTrack: { language: stored.language, source: stored.source, complete: true },
         ...(fallback ? { fallbackLanguage: stored.language } : {}), updatedAt: this.timestamp(),
       } satisfies JobItem));
     });
@@ -799,6 +886,7 @@ export class CorpusStore {
         lease: null,
         retryAt: null,
         trackKey: track.trackKey,
+        selectedTrack: track.complete ? { language: track.language, source: track.source, complete: true } : undefined,
         ...(fallback ? { fallbackLanguage: track.language } : {}),
         completion,
         error: track.complete ? null : {
@@ -922,7 +1010,10 @@ export class CorpusStore {
 
 async function extendDeadline(tx: IDBTransaction, job: Job, until: number, catalog = false) {
   if (!job.options.provider) throw new StorageError('illegal_transition', 'A runner job is required.');
-  const scope = catalog ? 'catalog' : job.options.provider;
+  await extendScopeDeadline(tx, catalog ? 'catalog' : job.options.provider, until);
+}
+
+async function extendScopeDeadline(tx: IDBTransaction, scope: string, until: number) {
   const scheduler = tx.objectStore('scheduler');
   const previous = await request(scheduler.get(scope)) as number | undefined;
   if (until > (previous ?? 0)) await request(scheduler.put(until, scope));

@@ -90,10 +90,22 @@ export interface JobItem {
   trackKey: string | null;
   /** Actual language when this job used an explicit language fallback. */
   fallbackLanguage?: string;
+  /** Selection identity at completion, independent of later content revisions. */
+  selectedTrack?: { language: string; source: TranscriptSource; complete: true };
   /** Receipt for the completed generation, if recorded by this version of the store. */
   completion?: { owner: string; resultFingerprint: string } | null;
   error: OperationalError | null;
   updatedAt: string;
+}
+
+/** Project a stale selection without changing the durable completion checkpoint. */
+export function changedSelection(
+  item: JobItem, reason: 'selection_changed' | 'invalid_input' | 'not_found' | 'missing_selection',
+): JobItem {
+  return {
+    ...item, status: 'needs_review', selectedTrack: undefined, fallbackLanguage: undefined,
+    error: { code: reason, detail: null },
+  };
 }
 
 /** Proof of ownership returned by a claim; every lease-protected write must present it. */
@@ -251,4 +263,18 @@ export function parseJobOptions(value: unknown, field = 'options'): JobOptions {
     options.refreshVideoIds = [...new Set<string>(refreshVideoIds)].sort();
   }
   return options;
+}
+
+export function hasCompleteCoverage(job: Job, successful: number, total: number) {
+  return job.status === 'finished' && job.discovery.complete && successful === total;
+}
+
+export function countItems(items: readonly JobItem[]) {
+  const counts: Record<JobItemStatus, number> = {
+    pending: 0, running: 0, completed: 0, no_captions: 0, unavailable: 0, restricted: 0,
+    deferred_live: 0, language_unavailable: 0, needs_review: 0, retryable_error: 0, failed: 0,
+  };
+  for (const item of items) counts[item.status]++;
+  const settled = items.length - counts.pending - counts.running - counts.retryable_error;
+  return { counts, settled };
 }
