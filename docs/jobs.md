@@ -190,12 +190,16 @@ handling, which may append a suffix if a file already exists.
 
 ## How to test (happy path)
 
-Manual acceptance is pending requester confirmation.
+Manual acceptance is **PENDING**. Use only synthetic data. No sign-in, API key or automated tests are needed.
 
-1. Use Node.js 24 LTS, npm, a separate fresh desktop Chrome profile and an empty local destination folder. From the branch root run `npm ci`, then `npx vite build --mode jobs-demo && npx vite build --config vite.content.config.ts`. Expect `dist/`. No credentials, sign-in or DevTools are needed.
-2. In `chrome://extensions`, enable **Developer mode**, click **Load unpacked** and select `dist/`. Open **Extensions → Tube Corpus**. Expect **Synthetic demo** and no saved collections.
-3. Enter `@synthetic` in **Channel URL, handle or ID**, keep `fr, en`, check **Test first 10 videos** and click **Start**. As soon as three videos appear, click **Pause** within eight seconds. Expect `paused` and IDs `DEMOVID0001` through `DEMOVID0003`.
-4. Reload the dashboard tab and click **Refresh**. The checkpoint must remain paused. Click **Resume**, wait for `auth_required` on the second video and click **Resume** again without signing in. Expect `finished`, **Partial coverage**, two completed and one unresolved.
-5. Click **Retry** on `DEMOVID0003`. Wait for a limited run with one completed video. Click **Rescan for new videos**. Expect six completed, including three marked `reused` and new IDs `DEMOVID0004` through `DEMOVID0006`.
-6. Click **Download Markdown** on `DEMOVID0001`, then **Export folder** and grant write access to the empty folder. Open the new `tube-corpus-…` directory. Expect six files under `youtube/UCSYNTHETIC0000000000001/`. Compare `2026-09-15_DEMOVID0001.md` with the single download. Both must match, including YAML and timestamped cues. At the root, check `coverage.json` for `discoveryComplete: true`, `exportedDocuments: 6`, `unresolved: 0` and `partial: false`.
-7. Success requires the unchanged paused checkpoint, successful retry, three reused results and six distinct canonical files matching the report. Remove the extension at `chrome://extensions`, discard the test profile and test exports, then run `npm run build` to restore the normal build.
+1. Use Node.js 24.22.3 and npm 11.19.1, a fresh desktop Chrome profile on macOS and an empty local folder. From a separate checkout of this branch run `npm ci`, then `npx vite build --mode jobs-demo && npx vite build --config vite.content.config.ts`. Expect a demo in `dist/`.
+2. Open `chrome://extensions`, enable **Developer mode**, click **Load unpacked** and select `dist/`. Click **Extensions → Tube Corpus**. Expect **Synthetic demo** and no collections.
+3. Enter `@synthetic` in **Channel URL, handle or ID**, keep **Preferred languages, in order** at `fr, en` and check **Test first 10 videos**. Expect **Start** to be available.
+4. Click **Start**. Expect three unique videos, `DEMOVID0001` through `DEMOVID0003`.
+5. As soon as they appear, click **Pause** within eight seconds. Reload the dashboard tab and click **Refresh**. Expect the same three videos and `paused`.
+6. Click **Resume**. Expect simulated `auth_required` on the second video. Click **Resume** again without signing in. Expect `finished`, **Partial coverage**, two completed and one unresolved.
+7. Click **Retry** on `DEMOVID0003`. Expect one completion in **Limited run**. Click **Rescan for new videos**. Expect **Complete coverage**, six completed, three marked `reused` and new IDs `DEMOVID0004` through `DEMOVID0006`.
+8. Click **Download Markdown** on `DEMOVID0001`. Expect `2026-09-15_DEMOVID0001.md`.
+9. Click **Export folder**, choose the empty folder and grant write access. Keep the tab open. Expect a new `tube-corpus-…` directory and six documents.
+10. Check six distinct files under `youtube/UCSYNTHETIC0000000000001/`. The first must match the single download byte for byte, including YAML and `(0:00) Life insurance is the naïve saver's favorite` followed by a backslash. At the root expect `coverage.json` with `discoveryComplete: true`, `exportedDocuments: 6`, `unresolved: 0` and `partial: false`.
+11. Pass only if the checkpoint survived, retry succeeded, three results were reused and all six files reconcile with the report. Remove the extension at `chrome://extensions`, discard the test profile and test exports, then run `npm run build`. Expect the normal production build in `dist/`.
