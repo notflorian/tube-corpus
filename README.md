@@ -7,7 +7,7 @@ and exports them as [canonical Markdown](docs/transcript-markdown-format.md).
 ## Collect and export
 
 1. [Build and load the extension](docs/development.md#load-in-chrome) with
-   Node.js 24, `npm ci` and `npm run build`. Reload the unpacked extension
+   Node.js 24.22.3 and npm 11.19.1, `npm ci` and `npm run build`. Reload the unpacked extension
    after upgrading. No new dependency, manifest permission or schema upgrade
    is required. To try everything offline use the
    [synthetic walkthrough](docs/jobs.md#how-to-test-happy-path) in a fresh profile.
@@ -15,8 +15,8 @@ and exports them as [canonical Markdown](docs/transcript-markdown-format.md).
    [JSON files](docs/captions.md#how-to-test-happy-path), one per video named
    `VIDEO_ID.json`, and enter a restricted [Data API key](docs/catalog.md#local-configuration)
    for metadata. Click **Apply inputs**. Only import files you have the right
-   to use. Manual sign-in and Premium grant no caption permissions. OAuth
-   with caption editing rights is available separately in **Acquire one caption track**.
+   to use. Manual sign-in and Premium grant no caption permissions. [OAuth setup](docs/captions.md#optional-official-provider-verification)
+   and caption editing rights are required for API downloads in **Acquire one caption track**.
    The live transcript panel remains disabled.
 3. Enter a channel URL, handle or ID, or provide a single watch, Shorts or
    live URL to override the channel. Set ordered language hints, an optional
@@ -42,6 +42,11 @@ at `brave://extensions` in the profile that holds your YouTube session.
 Automated browser tests use Playwright Chromium.
 
 ## Documentation
+
+- [Build artifacts and MVP validation](docs/development.md#mvp-validation)
+  separates offline evidence from optional live checks.
+- [Recovery and local data](docs/development.md#recovery-and-local-data)
+  covers troubleshooting, upgrades and removal.
 
 - [Development and local installation](docs/development.md) covers building,
   testing, loading the extension in Brave, and running the transcript proof.

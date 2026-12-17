@@ -40,7 +40,7 @@ test.afterEach(async () => {
 async function launch(path = extensionPath): Promise<{ context: BrowserContext; extensionId: string; page: Page }> {
   const context = await chromium.launchPersistentContext(profileDir, {
     channel: 'chromium',
-    args: [`--disable-extensions-except=${path}`, `--load-extension=${path}`],
+    args: ['--host-resolver-rules=MAP * ~NOTFOUND', `--disable-extensions-except=${path}`, `--load-extension=${path}`],
   });
   const worker = context.serviceWorkers()[0] ?? await context.waitForEvent('serviceworker');
   const extensionId = new URL(worker.url()).hostname;

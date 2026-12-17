@@ -23,9 +23,11 @@ jobs:
 
       - uses: actions/setup-node@v6
         with:
-          node-version: 24
+          node-version: 24.22.3
           cache: npm
 
+      - name: Verify bundled npm
+        run: test "npm@$(npm --version)" = "$(node -p "require('./package.json').packageManager")"
       - run: npm ci
       - run: npm run lint
       - run: npm run typecheck
@@ -36,3 +38,10 @@ jobs:
 
       - name: Build and run browser tests
         run: npm run test:browser
+
+      - name: Upload the tested unpacked extension
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: tube-corpus-${{ github.sha }}
+          path: dist/
+          if-no-files-found: error

@@ -10,6 +10,7 @@ const test = base.extend<{ extensionWorker: Worker; dashboard: Page }>({
     const context = await chromium.launchPersistentContext('', {
       channel: 'chromium',
       args: [
+        '--host-resolver-rules=MAP * ~NOTFOUND',
         `--disable-extensions-except=${extensionPath}`,
         `--load-extension=${extensionPath}`,
         '--enable-unsafe-extension-debugging',
@@ -1592,6 +1593,20 @@ test('the built watch-page script answers identity and leaves transcript-panel r
 
 test('the built extension keeps its permissions and a self-contained content script', async () => {
   const manifest = JSON.parse(await readFile(resolve('dist/manifest.json'), 'utf8')) as Record<string, unknown>;
+  expect(manifest.manifest_version).toBe(3);
+  expect(manifest.background).toEqual({ service_worker: 'background.js', type: 'module' });
+  const entries = await readdir(resolve('dist'));
+  expect(entries.sort()).toEqual([
+    'assets', 'background.js', 'captions.html', 'captions.js', 'content.js',
+    'dashboard.html', 'dashboard.js', 'manifest.json', 'panel.html', 'panel.js',
+  ]);
+  for (const asset of await readdir(resolve('dist/assets'), { withFileTypes: true })) {
+    expect(asset.isFile()).toBe(true);
+    expect(asset.name).toMatch(/^[\w-]+\.(css|js)$/);
+  }
+  const worker = await readFile(resolve('dist/background.js'), 'utf8');
+  expect(worker).toContain('local-inputs');
+  expect(worker).not.toContain('DEMOVID');
   expect(manifest.permissions).toEqual(['alarms']);
   expect(manifest.host_permissions).toBeUndefined();
   expect(manifest.content_scripts).toEqual([{

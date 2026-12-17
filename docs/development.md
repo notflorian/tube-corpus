@@ -2,7 +2,8 @@
 
 ## Install and verify
 
-Use Node.js 24 LTS with its bundled npm. The toolchain also supports Node.js
+Reproduce CI with Node.js 24.22.3 and its bundled npm 11.19.1.
+Check both with `node -v` and `npm -v`. The toolchain also supports Node.js
 22.13 or newer within the 22.x line and Node.js 26 or newer. Use Google
 Chrome on macOS to load the unpacked extension. Playwright uses its own
 Chromium installation for automated tests.
@@ -13,14 +14,23 @@ npx playwright install chromium
 npm run lint
 npm run typecheck
 npm test
-npm run test:browser
 npm run build
+npm run test:browser
 ```
 
 `npm run build` writes the unpacked extension to `dist/`.
 `npm run test:browser` builds and loads that extension in a fresh Chromium
 profile. The tests use synthetic fixtures and require no Google login or
 YouTube access.
+
+For installation alone run `npm ci` and `npm run build`. CI uses
+`npx playwright install --with-deps chromium` and relies on the build inside
+`npm run test:browser`. Browser tests build demo workers in temporary profiles.
+For a passing run download the **tube-corpus-…** artifact from Actions,
+extract it locally and load the directory containing `manifest.json`.
+Keep it at a stable path. Never load a ZIP directly or mix demo and production
+profiles. The [offline demonstration](jobs.md#how-to-test-happy-path) uses a
+separate build and replaces that checkout's `dist/`.
 
 ## Test the catalog with synthetic data
 
@@ -47,6 +57,9 @@ stored URL assertions. The tests discard their in-memory databases on exit.
 See [catalog discovery](catalog.md) for the application integration contract.
 
 ## Load in Chrome
+
+Brave on macOS is the reference for local use and future live checks.
+Follow the same procedure with `brave://extensions` in Brave.
 
 1. In Chrome on macOS, open `chrome://extensions` in the profile where you
    want to install the extension.
@@ -102,6 +115,66 @@ transcript segment elements and observes in-page navigation. It also has
 separate undocumented player and transcript network paths and inspects
 signed caption requests. Tube Corpus uses an independently implemented
 synthetic panel to exercise the visible-data boundary.
+
+## Recovery and local data
+
+- Use the [batch controls](../README.md#collect-and-export). **Refresh**
+  rereads progress. To reacquire, check **Refresh completed tracks on Start**
+  before starting a new job. **Cancel** ends a job and preserves committed
+  results. **Resume** applies to paused work. For a fresh scan after closure
+  use **Rescan for new videos**.
+- A restricted [metadata key](catalog.md#local-configuration) consumes the
+  project's API quota, including pagination and rescans. Monitor usage in
+  Google Cloud. On authorization or quota failure stop, check restrictions
+  and available quota, and respect the retry deadline. After worker eviction
+  reselect all authorized files and reenter the key, **Apply inputs**, then
+  **Resume**. Check exact `VIDEO_ID.json` names, IDs, language tags, cue
+  offsets and completeness against the [JSON contract](captions.md#file-contracts).
+  Use **Retry** for eligible rows. A language fallback must be explicitly
+  allowed when requesting a particular language.
+- The extension has no backend or telemetry. Batch metadata requests go to
+  Google. [Optional single-track OAuth](captions.md#optional-official-provider-verification)
+  needs local manifest configuration and caption edit rights. Its in-memory
+  results do not populate batch jobs. Premium grants neither API access nor
+  caption rights. Coverage is limited to discoverable items and permitted inputs.
+- IndexedDB in the extension profile retains metadata, cues, jobs and errors
+  across restarts. On storage failure free disk space, reopen and inspect
+  progress before retrying. Export before upgrades, keep the same profile,
+  path and extension ID and reload in place. Rebuilds replace local manifest
+  edits. Removing the extension deletes its local database. There is no
+  batch restore from Markdown. Separately delete any input files and downloads
+  you no longer need and revoke unused grants in your Google account.
+- If the folder picker is unavailable, use desktop Chrome or download
+  individually. Check write permission and space. A missing or unreadable
+  report means the archive may be interrupted. Retry in a fresh folder.
+  See [coverage and alternate tracks](jobs.md#directory-export).
+
+## MVP validation
+
+| Scope | Status | Evidence or limitation |
+| --- | --- | --- |
+| Synthetic integration | PASS | `tests/unit/mvp.test.ts` covers paginated imports, restart, reuse, partial coverage, archive bytes and incomplete refresh. |
+| Canonical and load fixtures | PASS | `markdown.test.ts` independently checks three golden hashes. `job-runner.test.ts` resumes at 37 of 100. `collection.test.ts` checks 1,000 files on disk. |
+| Native picker | PENDING | [Manual demonstration](jobs.md#how-to-test-happy-path). Playwright substitutes browser storage. |
+| Live acquisition | **NOT RUN** | No consent for live testing. No live success or failure established. Live DOM remains disabled. |
+
+For a future authorized operator only, record PASS, FAIL or NOT RUN per
+case and note missing evidence without saving private payloads.
+
+1. Obtain explicit consent and verify rights for up to ten varied accessible
+   cases if available (regular, Short, replay, long, different languages).
+   Manually confirm the browser session and Premium if relevant. Complete
+   any sign-in and MFA yourself. Identify the permitted method for each case,
+   authorized JSON or separately configured single-track OAuth.
+2. Compare ID, canonical URL, channel, title, publication date, duration and
+   full description with the authorized source. For each track compare
+   early, middle and late cue text and offsets, actual language, caption
+   kind and translation flag. Check completeness against an independent
+   authorized source. Samples or a silent ending alone cannot establish it.
+3. PASS requires agreement and confirmed completeness. Record mismatches as
+   FAIL and unverified cases as NOT RUN with the reason. Stop on authentication
+   failure, restrictions or rate limits. Respect retry deadlines and do not
+   enable the live panel. No result implies universal third-party access.
 
 ## Live and batch validation
 
@@ -161,8 +234,7 @@ independent reference was available for these videos.
 In Chrome, navigation to the channel returned `identity_mismatch`, a full
 video change returned `transient`, and early tab closure returned `cancelled`.
 Sign-in, restriction and rate-limit barriers were exercised synthetically.
-**Google Chrome Premium-session test — NOT RUN.** Chrome on macOS is the
-reference for this Chromium target. Active-track confirmation, independent
+**Google Chrome Premium-session test — NOT RUN.** These historical Chrome observations are separate from Brave validation. Active-track confirmation, independent
 completeness checks and live access barriers remain unverified. The remaining
 [feasibility checks](transcript-panel.md#feasibility-gate) and a reviewed
 source change connecting the collector and watch-page reader are required
